@@ -1,0 +1,107 @@
+// KanrenState: what is known at one point of a search. It is never changed:
+// extend gives a new one that shares almost everything with the old, so the
+// branches of a search don't disturb each other.
+//
+// Variables are numbered from 0, and their values are kept in a tree of
+// 8-item Arrays indexed by that number, three bits a level. Finding or adding
+// a value takes a step per level (6 levels for 262,144 variables).
+
+KanrenState = Object clone {
+    _root = nil
+    _shift = 0        // of the root's level; the tree holds 8 << _shift variables
+    next = 0          // the number of the next new variable
+
+    // A state with count more variables
+    withVars(count) {
+        s = KanrenState clone
+        s _root = _root
+        s _shift = _shift
+        s next = next + count
+        s
+    }
+
+    // What term stands for: follows variables until an unbound one or a value
+    walk(term) {
+        t = term
+        { (t type) == "KanrenVar" } whileTrue {
+            v = self _find(t id)
+            (v == nil) ifTrue { return t }
+            t = v
+        }
+        t
+    }
+
+    _find(id) {
+        shift = _shift
+        ((id >> shift) > 7) ifTrue { return nil }
+        node = _root
+        { (shift > 0) && (node != nil) } whileTrue {
+            node = node at((id >> shift) & 7)
+            shift = shift - 3
+        }
+        (node == nil) ifTrue { nil } ifFalse { node at(id & 7) }
+    }
+
+    // A state in which the unbound variable numbered id is value
+    extend(id, value) {
+        root = _root
+        shift = _shift
+        { (id >> shift) > 7 } whileTrue {
+            (root != nil) ifTrue { root = [root, nil, nil, nil, nil, nil, nil, nil] }
+            shift = shift + 3
+        }
+        s = KanrenState clone
+        s _root = self _put(root, shift, id, value)
+        s _shift = shift
+        s next = next
+        s
+    }
+
+    _put(node, shift, id, value) {
+        i = (id >> shift) & 7
+        copy = (node == nil) ifTrue { [nil, nil, nil, nil, nil, nil, nil, nil] } ifFalse { [] + node }
+        copy setAt(i, (shift == 0) ifTrue { value } ifFalse { self _put(copy at(i), shift - 3, id, value) })
+        copy
+    }
+
+    // The state in which terms a and b are the same, or nil if they can't be
+    unify(a, b) {
+        s = self
+        { true } whileTrue {
+            a = s walk(a)
+            b = s walk(b)
+            ka = a type
+            kb = b type
+            (ka == "KanrenVar") ifTrue {
+                ((kb == "KanrenVar") && ((a id) == (b id))) ifTrue { return s }
+                (s _occurs(a id, b)) ifTrue { return nil }
+                return s extend(a id, b)
+            }
+            (kb == "KanrenVar") ifTrue {
+                (s _occurs(b id, a)) ifTrue { return nil }
+                return s extend(b id, a)
+            }
+            ((ka == "KanrenPair") && (kb == "KanrenPair")) ifFalse {
+                return (a == b) ifTrue { s } ifFalse { nil }
+            }
+            s = s unify(a head, b head)
+            (s == nil) ifTrue { return nil }
+            a = a tail
+            b = b tail
+        }
+    }
+
+    // Whether the variable is inside term: x = [x] has no finite answer
+    _occurs(id, term) {
+        t = term
+        { ((t type) == "KanrenPair") && ((t ground) not) } whileTrue {
+            h = self walk(t head)
+            k = h type
+            (k == "KanrenVar") ifTrue { ((h id) == id) ifTrue { return true } }
+            (k == "KanrenPair") ifTrue { (self _occurs(id, h)) ifTrue { return true } }
+            t = self walk(t tail)
+            ((t type) == "KanrenVar") ifTrue { return (t id) == id }
+        }
+        false
+    }
+}

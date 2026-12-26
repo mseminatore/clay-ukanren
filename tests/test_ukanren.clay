@@ -1,0 +1,162 @@
+// Tests for the ukanren brick. Run them from the brick's directory:
+//   clay tests/test_ukanren.clay
+import("ukanren")
+import("stdlib/test")
+
+K = Kanren
+message = { |b| try { b value; "no error" } catch { |e| e message } }
+
+// endless relations, and one with its recursive goal first
+Rel = Object clone {
+    always(x, v) { K any([K eq(x, v), K delay({ Rel always(x, v) })]) }
+    never() { K delay({ Rel never }) }
+    lefto(l, s, out) {
+        K any([
+            K all([K eq(l, []), K eq(s, out)]),
+            K fresh(3) { |a, d, r|
+                K all([Rel lefto(d, s, r), K eq(l, K cons(a, d)), K eq(out, K cons(a, r))])
+            }
+        ])
+    }
+}
+
+Test describe("eq") {
+    Test it("gives a variable a value, or fails") {
+        Test assertEqual(K runAll { |q| K eq(q, 5) }, [5])
+        Test assertEqual(K runAll { |q| K eq(5, q) }, [5])
+        Test assertEqual(K runAll { |q| K eq(1, 2) }, [])
+        Test assertEqual(K runAll { |q| K eq(1, "1") }, [])
+        Test assertEqual(K runAll { |q| K all([K eq(q, 1), K eq(q, 2)]) }, [])
+    }
+    Test it("names what stays unknown, by order of appearance") {
+        Test assertEqual(K runAll { |q| K succeed }, ["_0"])
+        Test assertEqual(K runAll(3) { |x, y, z| K eq(x, z) }, [["_0", "_1", "_0"]])
+    }
+    Test it("looks inside lists") {
+        Test assertEqual(K runAll(2) { |x, y| K eq([1, [x, 3]], [y, [2, 3]]) }, [[2, 1]])
+        Test assertEqual(K runAll { |q| K eq([1, 2], [1, 2, 3]) }, [])
+        Test assertEqual(K runAll { |q| K eq(q, [[], [[]]]) }, [[[], [[]]]])
+    }
+    Test it("tells nil, false, 0 and [] apart, and an unknown from nil") {
+        values = [nil, false, 0, [], ""]
+        values each { |a| values each { |b|
+            Test assertEqual((K runAll { |q| K eq(a, b) }) size, (values indexOf(a) == values indexOf(b)) ifTrue { 1 } ifFalse { 0 })
+        } }
+        Test assertEqual(K runAll { |q| K eq(q, nil) }, [nil])
+        Test assertEqual(K runAll { |q| K all([K eq(q, nil), K eq(q, 1)]) }, [])
+        Test assertEqual(K runAll { |q| K eq(q, [nil, 1]) }, [[nil, 1]])
+    }
+    Test it("refuses a value that would contain itself") {
+        Test assertEqual(K runAll { |x| K eq(x, [x]) }, [])
+        Test assertEqual(K runAll { |x| K eq(x, K cons(1, x)) }, [])
+        Test assertEqual(K runAll(2) { |x, y| K all([K eq(x, [1, [y]]), K eq(y, [x])]) }, [])
+        Test assertEqual(K runAll { |x| K eq(x, x) }, ["_0"])
+    }
+    Test it("cons splits a list, and shows a rest that isn't known") {
+        Test assertEqual(K runAll(2) { |a, d| K eq(K cons(a, d), [1, 2, 3]) }, [[1, [2, 3]]])
+        Test assertEqual(K runAll { |q| K eq(q, K cons(1, [2])) }, [[1, 2]])
+        open = K runAll { |q| K fresh { |r| K eq(q, K cons(1, K cons(2, r))) } }
+        Test assertEqual((open at(0)) toString, "[1, 2 | _0]")
+    }
+    Test it("leaves the Arrays it is given alone") {
+        a = [1, [2]]
+        got = (K runAll { |q| K eq(q, a) }) at(0)
+        (got at(1)) append(3)
+        Test assertEqual(a, [1, [2]])
+    }
+}
+
+Test describe("all, any, conde, oneOf") {
+    Test it("combine goals, in order") {
+        Test assertEqual(K runAll { |q| K any([K eq(q, 1), K eq(q, 2), K eq(q, 3)]) }, [1, 2, 3])
+        Test assertEqual(K runAll(2) { |x, y| K all([K oneOf(x, [1, 2]), K oneOf(y, [3, 4])]) } size, 4)
+        Test assertEqual(K runAll(2) { |x, y| K conde([[K eq(x, 1), K eq(y, 2)], [K eq(x, 3)]]) }, [[1, 2], [3, "_0"]])
+    }
+    Test it("all of nothing holds, any of nothing doesn't") {
+        Test assertEqual(K runAll { |q| K all([]) }, ["_0"])
+        Test assertEqual(K runAll { |q| K any([]) }, [])
+        Test assertEqual(K runAll { |q| K fail }, [])
+    }
+    Test it("branches don't see each other's values") {
+        got = K runAll(2) { |x, y| K all([K any([K eq(x, 1), K eq(y, 1)]), K any([K eq(x, 2), K eq(y, 2)])]) }
+        Test assertEqual(got sortBy({ |p| p at(0) }), [[1, 2], [2, 1]])
+    }
+    Test it("oneOf works as a table of facts, asked in any direction") {
+        parent = { |p, c| K oneOf([p, c], [["abe", "homer"], ["homer", "bart"], ["homer", "lisa"]]) }
+        Test assertEqual(K runAll { |q| parent("homer", q) }, ["bart", "lisa"])
+        Test assertEqual(K runAll { |q| K fresh { |m| K all([parent(q, m), parent(m, "bart")]) } }, ["abe"])
+    }
+}
+
+Test describe("fresh and run") {
+    Test it("take one to eight variables") {
+        got = K runAll(8) { |a, b, c, d, e, f, g, h| K eq([a, b, c, d, e, f, g, h], [1, 2, 3, 4, 5, 6, 7, 8]) }
+        Test assertEqual(got, [[1, 2, 3, 4, 5, 6, 7, 8]])
+        Test assertEqual(K runAll { |q| K fresh(4) { |a, b, c, d| K all([K eq([a, b, c, d], [1, 2, 3, 4]), K eq(q, [d, a])]) } }, [[4, 1]])
+    }
+    Test it("run stops at n answers") {
+        Test assertEqual(K run(2) { |q| K oneOf(q, [1, 2, 3]) }, [1, 2])
+        Test assertEqual(K run(0) { |q| K oneOf(q, [1, 2, 3]) }, [])
+        Test assertEqual(K run(9) { |q| K oneOf(q, [1, 2, 3]) }, [1, 2, 3])
+    }
+}
+
+Test describe("endless searches") {
+    Test it("give turns to both sides") {
+        got = K run(40) { |q| K any([Rel always(q, 5), Rel always(q, 6)]) }
+        Test assertTrue((got count { |v| v == 5 }) >= 10)
+        Test assertTrue((got count { |v| v == 6 }) >= 10)
+    }
+    Test it("a side that never answers doesn't hide the other") {
+        Test assertEqual(K run(1) { |q| K any([Rel never, K eq(q, 1)]) }, [1])
+        Test assertEqual(K run(3) { |q| K any([Rel never, Rel always(q, 1)]) }, [1, 1, 1])
+        Test assertEqual(K run(1) { |q| K all([Rel always(q, 1), K eq(q, 1)]) }, [1])
+    }
+    Test it("don't use up the stack") {
+        Test assertEqual((K run(20000) { |q| Rel always(q, 1) }) size, 20000)
+    }
+}
+
+Test describe("lists") {
+    Test it("appendo joins, splits and finds the missing part") {
+        Test assertEqual(K runAll { |q| K appendo([1, 2], [3], q) }, [[1, 2, 3]])
+        Test assertEqual(K runAll { |q| K appendo([1], q, [1, 2, 3]) }, [[2, 3]])
+        Test assertEqual(K runAll { |q| K appendo(q, [3], [1, 2, 3]) }, [[1, 2]])
+        Test assertEqual(K runAll { |q| K appendo([2], q, [1, 2, 3]) }, [])
+        Test assertEqual(K runAll(2) { |x, y| K appendo(x, y, [1, 2]) }, [[[], [1, 2]], [[1], [2]], [[1, 2], []]])
+    }
+    Test it("membero checks, lists and builds") {
+        Test assertEqual(K runAll { |q| K membero(2, [1, 2, 3]) }, ["_0"])
+        Test assertEqual(K runAll { |q| K membero(4, [1, 2, 3]) }, [])
+        Test assertEqual(K runAll { |q| K membero(q, [1, 2, 3]) }, [1, 2, 3])
+        Test assertEqual((K run(2) { |q| K membero(1, q) }) map { |l| l toString }, ["[1 | _0]", "[_0, 1 | _1]"])
+    }
+    Test it("work on long lists") {
+        long = (1..2000) map { |i| i }
+        Test assertEqual(K runAll { |q| K appendo(long, [0], q) }, [long + [0]])
+        Test assertEqual(K runAll { |q| K membero(2000, long) }, ["_0"])
+    }
+    Test it("work with the recursive goal first") {
+        Test assertEqual(K run(1) { |q| Rel lefto([1, 2, 3, 4, 5], [6], q) }, [[1, 2, 3, 4, 5, 6]])
+    }
+}
+
+Test describe("errors") {
+    Test it("say what was expected") {
+        Test assertEqual(message({ K runAll { |q| 5 } }), "Kanren runAll: expected a goal, got Number")
+        Test assertEqual(message({ K all([K succeed, nil]) }), "Kanren all: expected a goal, got Nil")
+        Test assertEqual(message({ K any(K succeed) }), "Kanren any: expected an Array of goals, got Block")
+        Test assertEqual(message({ K runAll { |q| K fresh { |x| nil } } }), "Kanren fresh: expected a goal, got Nil")
+        Test assertEqual(message({ K fresh(9) { |a| K succeed } }), "Kanren fresh: the number of variables must be 1 to 8, not 9")
+        Test assertEqual(message({ K fresh(2) }), "Kanren fresh: expected a block that gives a goal, got Nil")
+        Test assertRaises({ K run("x") { |q| K succeed } })
+        Test assertRaises({ K delay(K) })
+    }
+    Test it("catch a block with more parameters than variables") {
+        Test assertTrue((message({ K runAll { |x, y| K eq(x, y) } }) indexOf("more parameters than variables")) != nil)
+        Test assertTrue(message({ K runAll { |x, y| K eq(x, y) } }) startsWith("Kanren: the block has more"))
+        Test assertTrue(message({ K runAll { |x| K fresh(2) { |a, b, c| K eq(x, [c]) } } }) startsWith("Kanren: the block has more"))
+    }
+}
+
+Test run

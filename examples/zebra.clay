@@ -1,0 +1,54 @@
+// The zebra puzzle: five houses in a row, each with a nationality, a color, a
+// pet, a drink and a brand of cigarettes. Who drinks water, and who owns the
+// zebra? Each clue is a goal; the search does the rest.
+//   clay examples/zebra.clay
+import("ukanren")
+
+K = Kanren
+houses = 5
+
+// a is just left of b in list
+leftOf = { |a, b, list|
+    K any((0..(houses - 2)) toArray map { |i| K eq([a, b], [list at(i), list at(i + 1)]) })
+}
+nextTo = { |a, b, list| K any([leftOf(a, b, list), leftOf(b, a, list)]) }
+
+// clue(#{pet: "dog", nation: "Spaniard"}, list): some house has all of these
+fields = ["nation", "color", "pet", "drink", "smoke"]
+
+answer = K run(1, 5) { |h1, h2, h3, h4, h5|
+    list = [h1, h2, h3, h4, h5]
+    // a house with the given parts, the rest unknown
+    house = { |known, body|
+        K fresh(5) { |n, c, p, d, s|
+            parts = [n, c, p, d, s]
+            K all([body(parts)] + (known keys map { |k| K eq(parts at(fields indexOf(k)), known get(k)) }))
+        }
+    }
+    has = { |known| house(known, { |h| K oneOf(h, list) }) }
+    beside = { |rel, one, other| house(one, { |a| house(other, { |b| rel(a, b, list) }) }) }
+
+    K all([
+        house(#{nation: "Norwegian"}, { |h| K eq(h, h1) }),
+        house(#{drink: "milk"}, { |h| K eq(h, h3) }),
+        beside(nextTo, #{nation: "Norwegian"}, #{color: "blue"}),
+        beside(leftOf, #{color: "ivory"}, #{color: "green"}),
+        has(#{nation: "Englishman", color: "red"}),
+        has(#{color: "green", drink: "coffee"}),
+        has(#{color: "yellow", smoke: "Kools"}),
+        beside(nextTo, #{smoke: "Kools"}, #{pet: "horse"}),
+        has(#{nation: "Spaniard", pet: "dog"}),
+        has(#{nation: "Ukrainian", drink: "tea"}),
+        has(#{smoke: "Old Gold", pet: "snails"}),
+        beside(nextTo, #{smoke: "Chesterfield"}, #{pet: "fox"}),
+        has(#{smoke: "Lucky Strike", drink: "orange juice"}),
+        has(#{nation: "Japanese", smoke: "Parliament"}),
+        has(#{drink: "water"}),
+        has(#{pet: "zebra"})
+    ])
+}
+
+row = answer at(0)
+row each { |h| h join(", ") println }
+"The ${(row find { |h| h at(3) == "water" }) at(0)} drinks water." println
+"The ${(row find { |h| h at(2) == "zebra" }) at(0)} owns the zebra." println

@@ -1,0 +1,150 @@
+# ukanren
+
+Relational (logic) programming for [Clay](https://github.com/mseminatore/clay): say what must be
+true of some unknowns, and get the values that make it so. It is microKanren (Hemann and
+Friedman, 2013), the small core of [miniKanren](http://minikanren.org), with the usual
+conveniences on top, written in Clay.
+
+```clay
+import("ukanren")
+
+// join two lists, or ask which lists join to make this one
+Kanren runAll { |q| Kanren appendo([1, 2], [3], q) }             // => [[1, 2, 3]]
+Kanren runAll { |q| Kanren appendo(q, [3], [1, 2, 3]) }          // => [[1, 2]]
+Kanren runAll(2) { |x, y| Kanren appendo(x, y, [1, 2]) }         // => [[[], [1, 2]], [[1], [2]], [[1, 2], []]]
+```
+
+## Install
+
+```sh
+clay bricks add github.com/mseminatore/clay-ukanren
+```
+
+## Goals
+
+A *goal* says something about terms: that two are the same (`eq`), that several goals all hold
+(`all`), or that at least one does (`any`). `run` and `runAll` make variables, take the goal
+your block gives for them, and return an Array of the values that satisfy it.
+
+```clay
+import("ukanren")
+K = Kanren     // a short name helps
+
+K runAll { |q| K eq(q, 5) }                                      // => [5]
+K runAll { |q| K any([K eq(q, "tea"), K eq(q, "milk")]) }        // => [tea, milk]
+K runAll { |q| K all([K eq(q, 1), K eq(q, 2)]) }                 // => []
+
+// two variables: say how many
+K runAll(2) { |x, y| K eq([1, x], [y, 2]) }                      // => [[2, 1]]
+
+// what isn't known is named _0, _1, ...
+K runAll(2) { |x, y| K eq(x, [y, 1]) }                           // => [[[_0, 1], _0]]
+```
+
+`fresh` makes more variables inside a goal. With `oneOf` as a table of facts, that is a query:
+
+```clay
+import("ukanren")
+K = Kanren
+
+parent = { |p, c| K oneOf([p, c], [["Abe", "Homer"], ["Homer", "Bart"], ["Homer", "Lisa"]]) }
+grandparent = { |g, c| K fresh { |p| K all([parent(g, p), parent(p, c)]) } }
+
+K runAll { |q| parent("Homer", q) }                              // => [Bart, Lisa]
+K runAll { |q| grandparent(q, "Lisa") }                          // => [Abe]
+K runAll(2) { |g, c| grandparent(g, c) }                         // => [[Abe, Bart], [Abe, Lisa]]
+```
+
+## Terms
+
+Any Clay value can be a term. Arrays match item by item, and may hold variables; anything else is
+compared with `==`. `nil`, `false`, `0` and `[]` are four different values. `cons(head, tail)` is
+the list that starts with `head` and goes on with `tail`, for taking lists apart:
+
+```clay
+import("ukanren")
+K = Kanren
+
+K runAll(2) { |a, d| K eq(K cons(a, d), [1, 2, 3]) }             // => [[1, [2, 3]]]
+K run(2) { |q| K membero("x", q) }                               // => [[x | _0], [_0, x | _1]]
+```
+
+An answer such as `[x | _0]` is a list whose rest is unknown: a `KanrenPair`, with `head` and
+`tail`, not an Array. A variable can't be given a value that contains itself: `K eq(x, [x])` fails.
+
+## Relations of your own
+
+A relation is a method or block that gives a goal. A recursive one must use itself inside a
+`fresh` block, which runs only when the search gets there:
+
+```clay
+import("ukanren")
+K = Kanren
+
+Rel = Object clone {
+    // both lists have the same length
+    sameLength(a, b) {
+        K any([
+            K all([K eq(a, []), K eq(b, [])]),
+            K fresh(4) { |x, xs, y, ys|
+                K all([K eq(a, K cons(x, xs)), K eq(b, K cons(y, ys)), Rel sameLength(xs, ys)])
+            }
+        ])
+    }
+    // x is v, again and again
+    always(x, v) { K any([K eq(x, v), K delay({ Rel always(x, v) })]) }
+}
+
+K runAll { |q| Rel sameLength([1, 2], q) }                       // => [[_0, _1]]
+K run(3) { |q| Rel always(q, "again") }                          // => [again, again, again]
+```
+
+With no `fresh` around it, wrap the recursive use in `delay`, as `always` does; without either, it
+never stops making goals, and raises a stack overflow.
+
+- **Put the recursive goal last** in `all`. The goals before it then narrow the search, and
+  often end it; put first, it may look for answers forever.
+- **Use `run(n)` when there may be no end of answers.** Neither `run` nor `runAll` returns while it is
+  still looking: `run(2)` for a goal with one answer and an endless search never does.
+- `any` gives its goals turns, so an endless one doesn't hide the answers of another. The order
+  of answers is not part of what a relation means.
+
+## API
+
+| Method | |
+|--------|---|
+| `eq(a, b)` | `a` and `b` are the same |
+| `all(goals)`, `any(goals)` | every goal holds; at least one does (an answer for each) |
+| `conde(clauses)` | any of the clauses, each an Array of goals that must all hold |
+| `fresh { \|x\| goal }`, `fresh(n) { \|x, y, ...\| goal }` | the goal, with new variables (1 to 8) |
+| `delay { goal }` | the goal, made when the search gets there |
+| `succeed`, `fail` | always holds; never does |
+| `oneOf(term, values)` | `term` is one of an Array of values |
+| `membero(x, list)` | `x` is in `list`; an answer for each time it is |
+| `appendo(front, back, whole)` | `front` followed by `back` is `whole` |
+| `cons(head, tail)` | a term: the list with that head and tail |
+| `run(n) { \|q\| goal }`, `run(n, vars) { \|x, y, ...\| goal }` | the first `n` answers |
+| `runAll { \|q\| goal }`, `runAll(vars) { \|x, y, ...\| goal }` | every answer |
+
+With one variable each answer is its value; with more, an Array of their values.
+
+[examples/zebra.clay](examples/zebra.clay) solves the zebra puzzle.
+
+## How it works
+
+A goal is a block from a state (what is known: `src/state.clay`) to a stream of states
+(`src/stream.clay`). States share their structure, so branching is cheap and looking a variable up
+takes a few steps however many there are. Putting work off gives control back to a loop,
+so a long search doesn't use up the stack. There is no arithmetic and no "is not equal": those
+need constraints, which microKanren leaves out.
+
+## Develop
+
+```sh
+clay tests/test_ukanren.clay
+clay tests/test_docs.clay       # runs the examples above
+```
+
+## License
+
+MIT: see [LICENSE](LICENSE).

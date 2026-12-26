@@ -1,0 +1,103 @@
+// Terms: what goals talk about.
+//
+// Outside, a term is any Clay value: atoms (numbers, strings, nil, any
+// object, compared with ==), variables, and Arrays of terms. Inside, an Array
+// is a chain of KanrenPairs ending in KanrenEmpty, so that a variable can
+// stand for the rest of a list, and nil is KanrenNil, so that a plain nil can
+// mean "unbound". KanrenTerm of goes in, KanrenTerm reify comes back out.
+
+KanrenVar = Object clone {
+    id = 0
+    toString() { "_v${id}" }
+}
+
+KanrenEmpty = Object clone { toString() { "[]" } }
+KanrenNil = Object clone { toString() { "nil" } }
+
+// What a block gets for a parameter beyond the number of variables asked for
+KanrenMissing = Object clone {}
+
+KanrenPair = Object clone {
+    head = nil
+    tail = nil
+    ground = false    // no variables inside: nothing to look for in it
+
+    // [1, 2 | _0]: a list whose rest is not known (or not a list)
+    toString() {
+        parts = []
+        t = self
+        { (t type) == "KanrenPair" } whileTrue {
+            parts append((t head) toString)
+            t = t tail
+        }
+        "[" + parts join(", ") + " | " + t toString + "]"
+    }
+}
+
+KanrenTerm = Object clone {
+    pair(head, tail) {
+        p = KanrenPair clone
+        p head = head
+        p tail = tail
+        p ground = (self isGround(head)) && (self isGround(tail))
+        p
+    }
+
+    isGround(t) {
+        k = t type
+        (k == "KanrenPair") ifTrue { return t ground }
+        k != "KanrenVar"
+    }
+
+    // A Clay value as a term
+    of(v) {
+        (v == nil) ifTrue { return KanrenNil }
+        k = v type
+        (k == "Array") ifTrue { return self list(v, KanrenEmpty) }
+        (k == "KanrenMissing") ifTrue {
+            raise("Kanren: the block has more parameters than variables: say how many it takes, as in fresh(2) { |a, b| ... }")
+        }
+        v
+    }
+
+    // The items of an Array, then rest (already a term)
+    list(items, rest) {
+        t = rest
+        i = items size - 1
+        { i >= 0 } whileTrue {
+            t = self pair(self of(items at(i)), t)
+            i = i - 1
+        }
+        t
+    }
+
+    // A term as a Clay value, its variables replaced by what state knows.
+    // Unbound ones become "_0", "_1", ... in the order they are met: names is
+    // a Dict of the names given so far.
+    reify(term, state, names) {
+        t = state walk(term)
+        k = t type
+        (k == "KanrenVar") ifTrue {
+            key = (t id) toString
+            (names get(key) == nil) ifTrue { names set(key, "_" + names size toString) }
+            return names get(key)
+        }
+        (k == "KanrenNil") ifTrue { return nil }
+        (k == "KanrenEmpty") ifTrue { return [] }
+        (k != "KanrenPair") ifTrue { return t }
+        items = []
+        { (t type) == "KanrenPair" } whileTrue {
+            items append(self reify(t head, state, names))
+            t = state walk(t tail)
+        }
+        ((t type) == "KanrenEmpty") ifTrue { return items }
+        // not a proper list: keep it as pairs
+        out = self reify(t, state, names)
+        i = items size - 1
+        { i >= 0 } whileTrue {
+            out = self pair(items at(i), out)
+            i = i - 1
+        }
+        out
+    }
+}

@@ -1,0 +1,206 @@
+// ukanren -- relational (logic) programming: say what must be true of some
+// unknowns, and get the values that make it so. The core is microKanren
+// (Hemann and Friedman, 2013), with the usual miniKanren conveniences.
+//
+// Usage:
+//   import("ukanren")
+//
+//   Kanren runAll { |q| Kanren any([Kanren eq(q, "tea"), Kanren eq(q, "milk")]) }
+//   // → ["tea", "milk"]
+//
+//   // which two lists make [1, 2] when joined?
+//   Kanren runAll(2) { |x, y| Kanren appendo(x, y, [1, 2]) }
+//   // → [[[], [1, 2]], [[1], [2]], [[1, 2], []]]
+//
+// A goal is a block from a state to a stream of the states in which it holds
+// (state.clay, stream.clay). The methods here make goals; run and runAll
+// search for answers.
+
+import("term.clay")
+import("state.clay")
+import("stream.clay")
+
+Kanren = Object clone {
+    // ---- the core ----
+
+    // a and b are the same
+    eq(a, b) {
+        ta = KanrenTerm of(a)
+        tb = KanrenTerm of(b)
+        { |s|
+            r = s unify(ta, tb)
+            (r == nil) ifTrue { nil } ifFalse { KanrenStream answer(r, nil) }
+        }
+    }
+
+    // New variables: fresh { |x| goal } or fresh(3) { |x, y, z| goal }. The
+    // block runs only when the search gets there, so a relation can use itself
+    // inside one.
+    fresh(count, block = nil) {
+        args = self _countAndBlock("fresh", count, block)
+        n = args at(0)
+        body = args at(1)
+        { |s|
+            KanrenStream later({
+                goal = Kanren _call(body, n, s next)
+                Kanren _checkGoal(goal, "fresh")
+                goal(s withVars(n))
+            })
+        }
+    }
+
+    // All of the goals hold
+    all(goals) {
+        gs = self _goals(goals, "all")
+        { |s|
+            st = KanrenStream answer(s, nil)
+            gs each { |g| st = KanrenStream bind(st, g) }
+            st
+        }
+    }
+
+    // At least one of the goals holds; an answer for each that does
+    any(goals) {
+        gs = self _goals(goals, "any")
+        { |s|
+            st = nil
+            i = gs size - 1
+            { i >= 0 } whileTrue {
+                g = gs at(i)
+                st = KanrenStream merge(g(s), st)
+                i = i - 1
+            }
+            st
+        }
+    }
+
+    // The goal the block gives, made when the search gets there. A relation
+    // that uses itself outside any fresh needs one, or it never stops
+    // making goals.
+    delay(block) {
+        ((block type) == "Block") ifFalse { raise("Kanren delay: expected a block that gives a goal, got " + block type) }
+        { |s|
+            KanrenStream later({
+                goal = block value
+                Kanren _checkGoal(goal, "delay")
+                goal(s)
+            })
+        }
+    }
+
+    // ---- asking ----
+
+    // The first n answers: run(5) { |q| goal } gives an Array of values of q,
+    // run(5, 2) { |x, y| goal } an Array of [x, y]. Unknowns are "_0", "_1", ...
+    run(n, count, block = nil) {
+        (((n type) == "Number") && (n >= 0)) ifFalse { raise("Kanren run: expected how many answers to find, got " + n toString) }
+        self _run("run", n, count, block)
+    }
+
+    // Every answer. Never returns if there is no end of them.
+    runAll(count, block = nil) { self _run("runAll", nil, count, block) }
+
+    // ---- conveniences ----
+
+    succeed() { { |s| KanrenStream answer(s, nil) } }
+    fail() { { |s| nil } }
+
+    // Any of the clauses, each an Array of goals that must all hold
+    conde(clauses) {
+        ((clauses type) == "Array") ifFalse { raise("Kanren conde: expected an Array of clauses, got " + clauses type) }
+        self any(clauses map { |c| Kanren all(c) })
+    }
+
+    // term is one of the values: a table of facts, with [x, y] and rows
+    oneOf(term, values) {
+        ((values type) == "Array") ifFalse { raise("Kanren oneOf: expected an Array of values, got " + values type) }
+        self any(values map { |v| Kanren eq(term, v) })
+    }
+
+    // The list that starts with head and goes on with tail, as a term
+    cons(head, tail) { KanrenTerm pair(KanrenTerm of(head), KanrenTerm of(tail)) }
+
+    // ---- relations on lists ----
+
+    // x is in list
+    membero(x, list) {
+        self fresh(2) { |a, d|
+            Kanren all([
+                Kanren eq(list, Kanren cons(a, d)),
+                Kanren any([Kanren eq(a, x), Kanren membero(x, d)])
+            ])
+        }
+    }
+
+    // front, then back, is whole
+    appendo(front, back, whole) {
+        self any([
+            self all([self eq(front, []), self eq(back, whole)]),
+            self fresh(3) { |a, d, r|
+                Kanren all([
+                    Kanren eq(front, Kanren cons(a, d)),
+                    Kanren eq(whole, Kanren cons(a, r)),
+                    Kanren appendo(d, back, r)
+                ])
+            }
+        ])
+    }
+
+    // ---- helpers ----
+
+    _run(who, n, count, block) {
+        args = self _countAndBlock(who, count, block)
+        vars = args at(0)
+        body = args at(1)
+        goal = self _call(body, vars, 0)
+        self _checkGoal(goal, who)
+        query = (0..(vars - 1)) map { |i| Kanren _var(i) }
+        (KanrenStream take(n, goal(KanrenState withVars(vars)))) map { |s|
+            names = Dict clone
+            values = query map { |v| KanrenTerm reify(v, s, names) }
+            (vars == 1) ifTrue { values at(0) } ifFalse { values }
+        }
+    }
+
+    // [count, block] from (count, block) or just (block)
+    _countAndBlock(who, count, block) {
+        n = count
+        b = block
+        ((n type) == "Block") ifTrue {
+            b = n
+            n = 1
+        }
+        ((b type) == "Block") ifFalse { raise("Kanren " + who + ": expected a block that gives a goal, got " + b type) }
+        (((n type) == "Number") && (n == n toInt) && (n between(1, 8))) ifFalse {
+            raise("Kanren " + who + ": the number of variables must be 1 to 8, not " + n toString)
+        }
+        [n toInt, b]
+    }
+
+    _var(id) {
+        v = KanrenVar clone
+        v id = id
+        v
+    }
+
+    // The block's goal for n new variables, numbered from first. A parameter
+    // past those gets KanrenMissing, which KanrenTerm of explains.
+    _call(block, n, first) {
+        m = KanrenMissing
+        (n == 1) ifTrue { return block(self _var(first), m, m, m, m, m, m, m) }
+        (n == 2) ifTrue { return block(self _var(first), self _var(first + 1), m, m, m, m, m, m) }
+        (n == 3) ifTrue { return block(self _var(first), self _var(first + 1), self _var(first + 2), m, m, m, m, m) }
+        v = (0..7) map { |i| (i < n) ifTrue { Kanren _var(first + i) } ifFalse { KanrenMissing } }
+        block(v at(0), v at(1), v at(2), v at(3), v at(4), v at(5), v at(6), v at(7))
+    }
+
+    _checkGoal(goal, who) {
+        ((goal type) == "Block") ifFalse { raise("Kanren " + who + ": expected a goal, got " + goal type) }
+    }
+
+    _goals(goals, who) {
+        ((goals type) == "Array") ifFalse { raise("Kanren " + who + ": expected an Array of goals, got " + goals type) }
+        goals each { |g| Kanren _checkGoal(g, who) }
+        [] + goals
+    }
+}

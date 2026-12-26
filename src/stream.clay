@@ -1,0 +1,70 @@
+// Streams of states: the answers of a goal, found as they are asked for.
+//
+// A stream is nil (no more answers), a KanrenAnswer (a state and the stream
+// after it) or a KanrenLater (a search put off: force does the next bit of it
+// and gives a stream). Every loop of a search goes through a KanrenLater, so
+// a search runs in take's loop and doesn't use up the stack.
+
+KanrenAnswer = Object clone {
+    state = nil
+    rest = nil
+}
+
+KanrenLater = Object clone {
+    _work = nil       // a block: read with getSlot, since reading the slot runs it
+    force() {
+        work = self getSlot("_work")
+        work value
+    }
+}
+
+KanrenStream = Object clone {
+    answer(state, rest) {
+        a = KanrenAnswer clone
+        a state = state
+        a rest = rest
+        a
+    }
+
+    later(work) {
+        l = KanrenLater clone
+        l _work = work
+        l
+    }
+
+    // The answers of both. They swap places each time one is put off, so an
+    // endless search on one side doesn't keep the other from being seen.
+    merge(a, b) {
+        (a == nil) ifTrue { return b }
+        (b == nil) ifTrue { return a }
+        ((a type) == "KanrenLater") ifTrue {
+            return self later({ KanrenStream merge(b, a force) })
+        }
+        rest = a rest
+        (rest == nil) ifTrue { return self answer(a state, b) }
+        self answer(a state, self later({ KanrenStream merge(b, rest) }))
+    }
+
+    // The answers of goal in each of the stream's states
+    bind(stream, goal) {
+        (stream == nil) ifTrue { return nil }
+        ((stream type) == "KanrenLater") ifTrue {
+            return self later({ KanrenStream bind(stream force, goal) })
+        }
+        rest = stream rest
+        (rest == nil) ifTrue { return goal(stream state) }
+        self merge(goal(stream state), self later({ KanrenStream bind(rest, goal) }))
+    }
+
+    // The first n states, or all of them with n nil
+    take(n, stream) {
+        out = []
+        { (stream != nil) && ((n == nil) || (out size < n)) } whileTrue {
+            ((stream type) == "KanrenLater") ifTrue { stream = stream force } ifFalse {
+                out append(stream state)
+                stream = stream rest
+            }
+        }
+        out
+    }
+}
