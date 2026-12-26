@@ -1,0 +1,43 @@
+// KanrenTree: values filed under whole numbers from 0. It is never changed:
+// with gives a new tree that shares almost everything with the old.
+//
+// It is made of 8-item Arrays, indexed by the number three bits a level.
+// Finding or adding a value takes a step per level (6 levels for 262,144).
+
+KanrenTree = Object clone {
+    _root = nil
+    _shift = 0        // of the root's level; the tree holds 8 << _shift values
+
+    // The value filed under id, or nil
+    get(id) {
+        shift = _shift
+        ((id >> shift) > 7) ifTrue { return nil }
+        node = _root
+        { (shift > 0) && (node != nil) } whileTrue {
+            node = node at((id >> shift) & 7)
+            shift = shift - 3
+        }
+        (node == nil) ifTrue { nil } ifFalse { node at(id & 7) }
+    }
+
+    // A tree with value filed under id
+    with(id, value) {
+        root = _root
+        shift = _shift
+        { (id >> shift) > 7 } whileTrue {
+            (root != nil) ifTrue { root = [root, nil, nil, nil, nil, nil, nil, nil] }
+            shift = shift + 3
+        }
+        t = KanrenTree clone
+        t _root = self _put(root, shift, id, value)
+        t _shift = shift
+        t
+    }
+
+    _put(node, shift, id, value) {
+        i = (id >> shift) & 7
+        copy = (node == nil) ifTrue { [nil, nil, nil, nil, nil, nil, nil, nil] } ifFalse { [] + node }
+        copy setAt(i, (shift == 0) ifTrue { value } ifFalse { self _put(copy at(i), shift - 3, id, value) })
+        copy
+    }
+}

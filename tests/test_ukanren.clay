@@ -88,6 +88,67 @@ Test describe("all, any, conde, oneOf") {
     }
 }
 
+Test describe("neq") {
+    show = { |answers| answers map { |a| a toString } }
+
+    Test it("compares what is known") {
+        Test assertEqual(K runAll { |q| K neq(1, 2) }, ["_0"])
+        Test assertEqual(K runAll { |q| K neq(1, 1) }, [])
+        Test assertEqual(K runAll { |q| K neq([1, [2]], [1, [2]]) }, [])
+        Test assertEqual(K runAll { |q| K neq([1, 2], [1, 2, 3]) }, ["_0"])
+        Test assertEqual(K runAll { |q| K neq(nil, []) }, ["_0"])
+        Test assertEqual(K runAll { |q| K neq(q, q) }, [])
+        Test assertEqual(K runAll { |q| K neq(q, [q]) }, ["_0"])
+    }
+    Test it("holds before and after the values are known") {
+        Test assertEqual(K runAll { |q| K all([K neq(q, 2), K oneOf(q, [1, 2, 3])]) }, [1, 3])
+        Test assertEqual(K runAll { |q| K all([K oneOf(q, [1, 2, 3]), K neq(q, 2)]) }, [1, 3])
+        Test assertEqual(K runAll { |q| K all([K neq(q, nil), K oneOf(q, [nil, 0])]) }, [0])
+    }
+    Test it("sees two variables become the same, however it happens") {
+        goals = { |x, y, z| [
+            K all([K eq(x, y)]), K all([K eq(y, x)]),
+            K all([K eq(x, z), K eq(y, z)]), K all([K eq(z, x), K eq(z, y)]),
+            K all([K eq(y, z), K eq(z, x)]), K all([K eq(x, 1), K eq(y, 1)]),
+            K all([K eq(y, 1), K eq(x, 1)]), K all([K eq(y, z), K eq(z, 1), K eq(x, 1)]),
+            K all([K eq(x, [z]), K eq(z, 1), K eq(y, [1])]), K all([K eq([x, y], [z, z])])
+        ] }
+        10 times { |i|
+            Test assertEqual(K runAll(3) { |x, y, z| K all([K neq(x, y), goals(x, y, z) at(i)]) }, [])
+            Test assertEqual(K runAll(3) { |x, y, z| K all([K neq(y, x), goals(x, y, z) at(i)]) }, [])
+            Test assertEqual(K runAll(3) { |x, y, z| K all([goals(x, y, z) at(i), K neq(x, y)]) }, [])
+        }
+    }
+    Test it("lists differ if any item does") {
+        pairs = { |goal| K runAll(2) { |x, y| K all([goal(x, y), K oneOf(x, [1, 2]), K oneOf(y, [1, 2])]) } sortBy({ |p| p at(0) * 10 + p at(1) }) }
+        Test assertEqual(pairs({ |x, y| K neq([x, y], [1, 2]) }), [[1, 1], [2, 1], [2, 2]])
+        Test assertEqual(pairs({ |x, y| K neq([x, 1], [2, y]) }), [[1, 1], [1, 2], [2, 2]])
+        Test assertEqual(pairs({ |x, y| K neq(x, y) }), [[1, 2], [2, 1]])
+        Test assertEqual(pairs({ |x, y| K all([K neq(x, 1), K neq(y, 1), K neq(x, y)]) }), [])
+    }
+    Test it("is separate in each branch") {
+        got = K runAll { |q| K all([K any([K neq(q, 1), K neq(q, 2)]), K oneOf(q, [1, 2])]) }
+        Test assertEqual(got sort, [1, 2])
+    }
+    Test it("shows what an unknown can't be") {
+        Test assertEqual(show(K runAll { |q| K neq(q, 1) }), ["_0 where _0 != 1"])
+        Test assertEqual(show(K runAll(2) { |x, y| K neq(y, x) }), ["[_0, _1] where _0 != _1"])
+        Test assertEqual(show(K runAll { |q| K all([K neq(q, 1), K neq(q, 2)]) }), ["_0 where _0 != 1, _0 != 2"])
+        Test assertEqual(show(K runAll(2) { |x, y| K neq([x, y], [1, 2]) }), ["[_0, _1] where [_0, _1] != [1, 2]"])
+        w = (K runAll { |q| K neq(q, 1) }) at(0)
+        Test assertEqual([w value, w unequal], ["_0", [["_0", 1]]])
+    }
+    Test it("leaves out what is settled, repeated or about something else") {
+        Test assertEqual(show(K runAll { |q| K all([K neq(q, 1), K neq(1, q)]) }), ["_0 where _0 != 1"])
+        Test assertEqual(show(K runAll(2) { |x, y| K all([K neq([x, y], [1, 2]), K neq(x, 1)]) }), ["[_0, _1] where _0 != 1"])
+        Test assertEqual(show(K runAll(2) { |x, y| K all([K neq([x, y], [1, 2]), K eq(y, 2)]) }), ["[_0, 2] where _0 != 1"])
+        Test assertEqual(show(K runAll(2) { |x, y| K all([K neq([x, y], [1, 2]), K eq(x, 1)]) }), ["[1, _0] where _0 != 2"])
+        Test assertEqual(K runAll(2) { |x, y| K all([K neq([x, y], [1, 2]), K eq(y, 3)]) }, [["_0", 3]])
+        Test assertEqual(K runAll { |q| K fresh { |x| K neq(q, x) } }, ["_0"])
+        Test assertEqual(K runAll { |q| K fresh { |x| K all([K neq(x, 1), K eq(q, 5)]) } }, [5])
+    }
+}
+
 Test describe("fresh and run") {
     Test it("take one to eight variables") {
         got = K runAll(8) { |a, b, c, d, e, f, g, h| K eq([a, b, c, d, e, f, g, h], [1, 2, 3, 4, 5, 6, 7, 8]) }

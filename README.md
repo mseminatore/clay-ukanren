@@ -72,6 +72,37 @@ K run(2) { |q| K membero("x", q) }                               // => [[x | _0]
 An answer such as `[x | _0]` is a list whose rest is unknown: a `KanrenPair`, with `head` and
 `tail`, not an Array. A variable can't be given a value that contains itself: `K eq(x, [x])` fails.
 
+## Not equal
+
+`neq(a, b)` says that two terms differ. It holds for the rest of the search, so it can come before
+the values are known. Here, no two neighbours on a map get the same color:
+
+```clay
+import("ukanren")
+K = Kanren
+
+colors = ["red", "green", "blue"]
+map = K run(1, 4) { |wa, nt, sa, q|
+    K all([
+        K neq(wa, nt), K neq(wa, sa), K neq(nt, sa), K neq(nt, q), K neq(sa, q),
+        K oneOf(wa, colors), K oneOf(nt, colors), K oneOf(sa, colors), K oneOf(q, colors)
+    ])
+}
+map                                                              // => [[red, green, blue, red]]
+```
+
+Lists differ if any item does. When an answer still depends on it, the answer is a `KanrenWhere`,
+with the `value` and, in `unequal`, an Array of the pairs that must differ:
+
+```clay
+import("ukanren")
+K = Kanren
+
+K runAll { |q| K neq(q, 1) }                                     // => [_0 where _0 != 1]
+K runAll(2) { |x, y| K neq([x, y], [1, 2]) }                     // => [[_0, _1] where [_0, _1] != [1, 2]]
+((K runAll { |q| K neq(q, 1) }) at(0)) unequal                   // => [[_0, 1]]
+```
+
 ## Relations of your own
 
 A relation is a method or block that gives a goal. A recursive one must use itself inside a
@@ -114,6 +145,7 @@ never stops making goals, and raises a stack overflow.
 | Method | |
 |--------|---|
 | `eq(a, b)` | `a` and `b` are the same |
+| `neq(a, b)` | `a` and `b` differ, whatever values come later |
 | `all(goals)`, `any(goals)` | every goal holds; at least one does (an answer for each) |
 | `conde(clauses)` | any of the clauses, each an Array of goals that must all hold |
 | `fresh { \|x\| goal }`, `fresh(n) { \|x, y, ...\| goal }` | the goal, with new variables (1 to 8) |
@@ -126,7 +158,8 @@ never stops making goals, and raises a stack overflow.
 | `run(n) { \|q\| goal }`, `run(n, vars) { \|x, y, ...\| goal }` | the first `n` answers |
 | `runAll { \|q\| goal }`, `runAll(vars) { \|x, y, ...\| goal }` | every answer |
 
-With one variable each answer is its value; with more, an Array of their values.
+With one variable each answer is its value; with more, an Array of their values. If some unknowns
+must still differ, it is a `KanrenWhere` around that.
 
 [examples/zebra.clay](examples/zebra.clay) solves the zebra puzzle.
 
@@ -135,8 +168,9 @@ With one variable each answer is its value; with more, an Array of their values.
 A goal is a block from a state (what is known: `src/state.clay`) to a stream of states
 (`src/stream.clay`). States share their structure, so branching is cheap and looking a variable up
 takes a few steps however many there are. Putting work off gives control back to a loop,
-so a long search doesn't use up the stack. There is no arithmetic and no "is not equal": those
-need constraints, which microKanren leaves out.
+so a long search doesn't use up the stack. A `neq` that isn't settled yet is kept in the state under
+one of its variables, and looked at again only when that variable is bound. There is no
+arithmetic.
 
 ## Develop
 

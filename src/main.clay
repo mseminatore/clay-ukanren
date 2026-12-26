@@ -17,6 +17,7 @@
 // search for answers.
 
 import("term.clay")
+import("tree.clay")
 import("state.clay")
 import("stream.clay")
 
@@ -29,6 +30,15 @@ Kanren = Object clone {
         tb = KanrenTerm of(b)
         { |s|
             r = s unify(ta, tb)
+            (r == nil) ifTrue { nil } ifFalse { KanrenStream answer(r, nil) }
+        }
+    }
+
+    // a and b are different, now and whatever values their variables get later
+    neq(a, b) {
+        pairs = [[KanrenTerm of(a), KanrenTerm of(b)]]
+        { |s|
+            r = s differ(pairs)
             (r == nil) ifTrue { nil } ifFalse { KanrenStream answer(r, nil) }
         }
     }
@@ -92,6 +102,7 @@ Kanren = Object clone {
 
     // The first n answers: run(5) { |q| goal } gives an Array of values of q,
     // run(5, 2) { |x, y| goal } an Array of [x, y]. Unknowns are "_0", "_1", ...
+    // An answer that holds only while some unknowns differ is a KanrenWhere.
     run(n, count, block = nil) {
         (((n type) == "Number") && (n >= 0)) ifFalse { raise("Kanren run: expected how many answers to find, got " + n toString) }
         self _run("run", n, count, block)
@@ -158,7 +169,7 @@ Kanren = Object clone {
         (KanrenStream take(n, goal(KanrenState withVars(vars)))) map { |s|
             names = Dict clone
             values = query map { |v| KanrenTerm reify(v, s, names) }
-            (vars == 1) ifTrue { values at(0) } ifFalse { values }
+            KanrenTerm where((vars == 1) ifTrue { values at(0) } ifFalse { values }, s, names)
         }
     }
 

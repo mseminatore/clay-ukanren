@@ -34,6 +34,17 @@ KanrenPair = Object clone {
     }
 }
 
+// An answer that holds only while some terms differ, as in
+// "_0 where _0 != 1". unequal is an Array of [a, b]: a must not be b.
+KanrenWhere = Object clone {
+    value = nil
+    unequal = nil
+
+    toString() {
+        value toString + " where " + (unequal map { |p| (p at(0)) toString + " != " + (p at(1)) toString }) join(", ")
+    }
+}
+
 KanrenTerm = Object clone {
     pair(head, tail) {
         p = KanrenPair clone
@@ -99,5 +110,59 @@ KanrenTerm = Object clone {
             i = i - 1
         }
         out
+    }
+
+    // answer (reified with names, its variables being ids), with what must
+    // still differ for it to hold, if anything. Something about a variable
+    // that isn't in the answer says nothing about it: that one can always be
+    // given some other value.
+    where(answer, state, names) {
+        open = []
+        (names keys) each { |key|
+            (state differing(key toInt)) each { |pairs|
+                left = state stillOpen(pairs)
+                ((left != nil) && (left all { |p| KanrenTerm _named(p at(0), state, names) && KanrenTerm _named(p at(1), state, names) })) ifTrue {
+                    open append(left map { |p| KanrenTerm _shown(p, state, names) })
+                }
+            }
+        }
+        (open size == 0) ifTrue { return answer }
+        // one whose pairs include all of another's adds nothing to it
+        kept = []
+        open size times { |i|
+            extra = false
+            open size times { |j|
+                (i != j) ifTrue {
+                    a = open at(j)
+                    b = open at(i)
+                    ((a all { |p| b contains(p) }) && ((a size < b size) || (j < i))) ifTrue { extra = true }
+                }
+            }
+            extra ifFalse { kept append(open at(i)) }
+        }
+        w = KanrenWhere clone
+        w value = answer
+        w unequal = kept map { |ps|
+            (ps size == 1) ifTrue { ps at(0) } ifFalse { [ps map { |p| p at(0) }, ps map { |p| p at(1) }] }
+        }
+        w
+    }
+
+    // Whether every unbound variable in term has a name
+    _named(term, state, names) {
+        t = state walk(term)
+        { (t type) == "KanrenPair" } whileTrue {
+            (self _named(t head, state, names)) ifFalse { return false }
+            t = state walk(t tail)
+        }
+        ((t type) != "KanrenVar") || (names get((t id) toString) != nil)
+    }
+
+    // A pair reified; of two variables, the older first
+    _shown(pair, state, names) {
+        a = pair at(0)
+        b = state walk(pair at(1))
+        (((b type) == "KanrenVar") && ((b id) < (a id))) ifTrue { [a, b] = [b, a] }
+        [self reify(a, state, names), self reify(b, state, names)]
     }
 }

@@ -1,21 +1,32 @@
-// KanrenState: what is known at one point of a search. It is never changed:
-// extend gives a new one that shares almost everything with the old, so the
-// branches of a search don't disturb each other.
+// KanrenState: what is known at one point of a search: the variables' values,
+// and which terms must stay different. It is never changed: each step gives a
+// new state that shares almost everything with the old, so the branches of a
+// search don't disturb each other.
 //
-// Variables are numbered from 0, and their values are kept in a tree of
-// 8-item Arrays indexed by that number, three bits a level. Finding or adding
-// a value takes a step per level (6 levels for 262,144 variables).
+// Variables are numbered from 0. Something that must not come true is kept as
+// an Array of [variable, term] pairs that must not all be the same: [x, y] is
+// not [1, 2] is [[x, 1], [y, 2]]. While its first pair can still differ it
+// holds, so it is filed under that pair's variable only, and looked at again
+// only when that variable gets a value or another is bound to it.
 
 KanrenState = Object clone {
-    _root = nil
-    _shift = 0        // of the root's level; the tree holds 8 << _shift variables
-    next = 0          // the number of the next new variable
+    _values = KanrenTree     // variable -> its term
+    _differ = nil            // variable -> [pairs, the next such Array or nil]; nil: none at all
+    _trail = nil             // inside unify, the bindings made: [variable, term, the one before]
+    next = 0                 // the number of the next new variable
+
+    _copy() {
+        s = KanrenState clone
+        s _values = _values
+        s _differ = _differ
+        s _trail = _trail
+        s next = next
+        s
+    }
 
     // A state with count more variables
     withVars(count) {
-        s = KanrenState clone
-        s _root = _root
-        s _shift = _shift
+        s = self _copy
         s next = next + count
         s
     }
@@ -24,48 +35,104 @@ KanrenState = Object clone {
     walk(term) {
         t = term
         { (t type) == "KanrenVar" } whileTrue {
-            v = self _find(t id)
+            v = _values get(t id)
             (v == nil) ifTrue { return t }
             t = v
         }
         t
     }
 
-    _find(id) {
-        shift = _shift
-        ((id >> shift) > 7) ifTrue { return nil }
-        node = _root
-        { (shift > 0) && (node != nil) } whileTrue {
-            node = node at((id >> shift) & 7)
-            shift = shift - 3
+    // The state in which terms a and b are the same, or nil if they can't be
+    unify(a, b) {
+        s = self _unify(a, b)
+        (s == nil) ifTrue { return nil }
+        trail = s _trail
+        (trail == nil) ifTrue { return s }
+        s _trail = nil       // s was made here, so nothing else sees this
+        (_differ == nil) ifTrue { return s }
+        { trail != nil } whileTrue {
+            s = s _recheck((trail at(0)) id)
+            (s == nil) ifTrue { return nil }
+            bound = trail at(1)
+            ((bound type) == "KanrenVar") ifTrue {
+                s = s _recheck(bound id)
+                (s == nil) ifTrue { return nil }
+            }
+            trail = trail at(2)
         }
-        (node == nil) ifTrue { nil } ifFalse { node at(id & 7) }
-    }
-
-    // A state in which the unbound variable numbered id is value
-    extend(id, value) {
-        root = _root
-        shift = _shift
-        { (id >> shift) > 7 } whileTrue {
-            (root != nil) ifTrue { root = [root, nil, nil, nil, nil, nil, nil, nil] }
-            shift = shift + 3
-        }
-        s = KanrenState clone
-        s _root = self _put(root, shift, id, value)
-        s _shift = shift
-        s next = next
         s
     }
 
-    _put(node, shift, id, value) {
-        i = (id >> shift) & 7
-        copy = (node == nil) ifTrue { [nil, nil, nil, nil, nil, nil, nil, nil] } ifFalse { [] + node }
-        copy setAt(i, (shift == 0) ifTrue { value } ifFalse { self _put(copy at(i), shift - 3, id, value) })
-        copy
+    // The state in which the terms of at least one pair differ, whatever
+    // values come later, or nil if every pair is already the same
+    differ(pairs) {
+        open = self stillOpen(pairs)
+        (open == nil) ifTrue { return self }
+        (open size == 0) ifTrue { return nil }
+        id = ((open at(0)) at(0)) id
+        tree = _differ ?? KanrenTree
+        s = self _copy
+        s _differ = tree with(id, [open, tree get(id)])
+        s
     }
 
-    // The state in which terms a and b are the same, or nil if they can't be
-    unify(a, b) {
+    // The bindings that would make every pair the same: [] if they already
+    // are, nil if they never can be
+    stillOpen(pairs) {
+        s = self
+        n = pairs size
+        i = 0
+        { i < n } whileTrue {
+            p = pairs at(i)
+            s = s _unify(p at(0), p at(1))
+            (s == nil) ifTrue { return nil }
+            i = i + 1
+        }
+        out = []
+        trail = s _trail
+        { trail != nil } whileTrue {
+            out append([trail at(0), trail at(1)])
+            trail = trail at(2)
+        }
+        out reverse
+    }
+
+    // What is filed under the variable numbered id, oldest first
+    differing(id) {
+        out = []
+        entry = (_differ == nil) ifTrue { nil } ifFalse { _differ get(id) }
+        { entry != nil } whileTrue {
+            out append(entry at(0))
+            entry = entry at(1)
+        }
+        out reverse
+    }
+
+    // Files again what was filed under id, or nil if one of them came true
+    _recheck(id) {
+        entries = self differing(id)
+        (entries size == 0) ifTrue { return self }
+        s = self _copy
+        s _differ = _differ with(id, nil)
+        i = 0
+        { i < entries size } whileTrue {
+            s = s differ(entries at(i))
+            (s == nil) ifTrue { return nil }
+            i = i + 1
+        }
+        s
+    }
+
+    _extend(v, value) {
+        s = self _copy
+        s _values = _values with(v id, value)
+        s _trail = [v, value, _trail]
+        s
+    }
+
+    // The state in which a and b are the same, or nil if they can't be, with
+    // the new bindings in its _trail. It doesn't look at what must differ.
+    _unify(a, b) {
         s = self
         { true } whileTrue {
             a = s walk(a)
@@ -75,16 +142,16 @@ KanrenState = Object clone {
             (ka == "KanrenVar") ifTrue {
                 ((kb == "KanrenVar") && ((a id) == (b id))) ifTrue { return s }
                 (s _occurs(a id, b)) ifTrue { return nil }
-                return s extend(a id, b)
+                return s _extend(a, b)
             }
             (kb == "KanrenVar") ifTrue {
                 (s _occurs(b id, a)) ifTrue { return nil }
-                return s extend(b id, a)
+                return s _extend(b, a)
             }
             ((ka == "KanrenPair") && (kb == "KanrenPair")) ifFalse {
                 return (a == b) ifTrue { s } ifFalse { nil }
             }
-            s = s unify(a head, b head)
+            s = s _unify(a head, b head)
             (s == nil) ifTrue { return nil }
             a = a tail
             b = b tail
