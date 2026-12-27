@@ -1,0 +1,268 @@
+// ukanren/problem -- logic problems as unknowns and rules, on top of ukanren.
+//
+// Usage:
+//   import("ukanren/problem")
+//
+//   p = LogicProblem new
+//   [x, y] = p unknowns(["x", "y"])
+//   p require([
+//       x isOneOf([1, 2, 3]),
+//       y isOneOf([1, 2]),
+//       x != y,
+//       p either([x == 3, y == 1])
+//   ])
+//   p solve each { |s| s println }     // x = 3, y = 1  and so on
+//
+// == and != on an unknown don't compare: they make a rule. So nothing here may
+// test whether something is an unknown, or is nil, with == on it: look at its
+// type instead.
+
+import("ukanren")
+
+// Matches anything, a different thing each time it is used (LogicProblem any)
+LogicAny = Object clone { toString() { "_" } }
+
+// Something that must be true: a goal, and how it reads
+LogicRule = Object clone {
+    _goal = nil       // a block: read with getSlot, since reading the slot runs it
+    text = ""
+    used = false      // whether it was given to require, either or allOf
+    goal() { self getSlot("_goal") }
+    toString() { text }
+}
+
+LogicUnknown = Object clone {
+    problem = nil
+    name = ""
+    var = nil         // its KanrenVar, which Kanren's own goals use too
+
+    ==(value) { problem _rule(name + " == " + value toString, Kanren eq(var, problem _term(value))) }
+
+    !=(value) {
+        (problem _hasAny(value)) ifTrue {
+            raise("LogicProblem: _ can't be used with !=, since something always differs from " + value toString)
+        }
+        problem _rule(name + " != " + value toString, Kanren neq(var, problem _term(value)))
+    }
+
+    isOneOf(values) {
+        p = problem
+        v = var
+        p _array(values, name + " isOneOf")
+        p _rule(name + " isOneOf " + values toString, Kanren any(values map { |x| Kanren eq(v, p _term(x)) }))
+    }
+
+    toString() { name }
+}
+
+// One way to meet every rule: at(unknown) or at("its name") gives a value
+LogicSolution = Object clone {
+    names = nil
+    values = nil
+    conditions = nil  // a KanrenWhere if the values depend on some, or nil
+
+    at(which) {
+        name = ((which type) == "LogicUnknown") ifTrue { which name } ifFalse { which }
+        i = names indexOf(name)
+        ((i == nil) || (i < 0)) ifTrue { raise("LogicSolution: no unknown is called " + name toString + " (" + names join(", ") + ")") }
+        values at(i)
+    }
+
+    toString() {
+        parts = []
+        names size times { |i| parts append((names at(i)) + " = " + (values at(i)) toString) }
+        text = parts join(", ")
+        (conditions == nil) ifTrue { text } ifFalse { text + " where " + conditions conditions }
+    }
+}
+
+LogicProblem = Object clone {
+    _unknowns = nil
+    _made = nil       // every rule made, to find any that was left out
+    _goals = nil      // those that must hold
+    _vars = 0         // how many KanrenVars, for unknowns and each use of any
+
+    new() {
+        p = LogicProblem clone
+        p _unknowns = []
+        p _made = []
+        p _goals = []
+        p _vars = 0
+        p
+    }
+
+    // ---- unknowns ----
+
+    unknown(name) {
+        ((name type) == "String") ifFalse { raise("LogicProblem unknown: expected a name, got " + name type) }
+        (_unknowns any { |u| (u name) == name }) ifTrue { raise("LogicProblem: there is already an unknown called " + name) }
+        u = LogicUnknown clone
+        u problem = self
+        u name = name
+        u var = self _newVar
+        _unknowns append(u)
+        u
+    }
+
+    // One for each name in the Array
+    unknowns(names) {
+        self _array(names, "unknowns")
+        names map { |n| self unknown(n) }
+    }
+
+    any() { LogicAny }
+
+    // ---- rules ----
+
+    // Rules (an Array, or just one) that must hold. A Kanren goal will do too.
+    require(rules) {
+        list = ((rules type) == "Array") ifTrue { rules } ifFalse { [rules] }
+        goals = self _goalsOf(list, "require")
+        goals each { |g| _goals append(g) }
+        self
+    }
+
+    // At least one of the rules holds
+    either(rules) { self _rule("either " + rules toString, Kanren any(self _goalsOf(rules, "either"))) }
+
+    // Every one of the rules holds
+    allOf(rules) { self _rule("allOf " + rules toString, Kanren all(self _goalsOf(rules, "allOf"))) }
+
+    // Some item of the Array list is value
+    some(list, value) {
+        self _array(list, "some")
+        self _rule("some of " + list toString + " is " + value toString,
+                   Kanren any(list map { |x| Kanren eq(self _term(x), self _term(value)) }))
+    }
+
+    // a is just before b in the Array list
+    inOrder(list, a, b) {
+        self _array(list, "inOrder")
+        self _rule(a toString + " just before " + b toString, Kanren any(self _places(list, a, b)))
+    }
+
+    // a is just before or just after b in the Array list
+    nextTo(list, a, b) {
+        self _array(list, "nextTo")
+        self _rule(a toString + " next to " + b toString,
+                   Kanren any(self _places(list, a, b) + (self _places(list, b, a))))
+    }
+
+    // No two items of the Array are the same
+    allDifferent(list) {
+        self _array(list, "allDifferent")
+        (self _hasAny(list)) ifTrue { raise("LogicProblem allDifferent: _ can't be used here, since it can always differ") }
+        terms = list map { |x| self _term(x) }
+        goals = []
+        terms size times { |i|
+            i times { |j| goals append(Kanren neq(terms at(j), terms at(i))) }
+        }
+        self _rule("all different: " + list toString, Kanren all(goals))
+    }
+
+    // ---- answers ----
+
+    // The first limit different solutions, or all of them, as LogicSolutions
+    solve(limit = nil) {
+        left = _made filter { |r| (r used) not }
+        (left size > 0) ifTrue {
+            raise("LogicProblem: this rule was made but never required: " + (left at(0)) toString)
+        }
+        goal = Kanren all(_goals)
+        stream = KanrenStream next(goal(KanrenState withVars(_vars)))
+        out = []
+        seen = Dict clone      // the solutions so far, by how they read
+        { (stream != nil) && ((limit == nil) || (out size < limit)) } whileTrue {
+            s = self _solution(stream state)
+            key = s toString
+            alike = (seen get(key)) ?? []
+            (alike any { |o| (o values) == (s values) }) ifFalse {
+                seen set(key, alike + [s])
+                out append(s)
+            }
+            ((limit == nil) || (out size < limit)) ifTrue { stream = KanrenStream next(stream rest) }
+        }
+        out
+    }
+
+    // The first solution, or nil
+    first() { (self solve(1)) at(0) }
+
+    // ---- helpers ----
+
+    _solution(state) {
+        names = Dict clone
+        values = _unknowns map { |u| KanrenTerm reify(u var, state, names) }
+        w = KanrenTerm where(values, state, names)
+        s = LogicSolution clone
+        s names = _unknowns map { |u| u name }
+        s values = values
+        s conditions = ((w type) == "KanrenWhere") ifTrue { w } ifFalse { nil }
+        s
+    }
+
+    _newVar() {
+        v = KanrenVar clone
+        v id = _vars
+        _vars = _vars + 1
+        v
+    }
+
+    // A value with its unknowns, and a new variable for each any, as a term
+    _term(value) {
+        k = value type
+        (k == "Array") ifTrue { return KanrenTerm list(value map { |x| self _term(x) }, KanrenEmpty) }
+        (k == "LogicAny") ifTrue { return self _newVar }
+        (k == "LogicRule") ifTrue { raise("LogicProblem: expected a value, got the rule " + value toString) }
+        ((k == "LogicUnknown") && ((value problem) != self)) ifTrue {
+            raise("LogicProblem: " + value name + " is an unknown of another problem")
+        }
+        KanrenTerm of(value)
+    }
+
+    _hasAny(value) {
+        k = value type
+        (k == "LogicAny") || ((k == "Array") && (value any { |x| self _hasAny(x) }))
+    }
+
+    // A goal for each place in list where a could be just before b
+    _places(list, a, b) {
+        out = []
+        (list size - 1) times { |i|
+            out append(Kanren all([
+                Kanren eq(self _term(list at(i)), self _term(a)),
+                Kanren eq(self _term(list at(i + 1)), self _term(b))
+            ]))
+        }
+        out
+    }
+
+    _rule(text, goal) {
+        r = LogicRule clone
+        r text = text
+        r _goal = goal
+        _made append(r)
+        r
+    }
+
+    _goalsOf(rules, who) {
+        self _array(rules, who)
+        rules map { |r|
+            k = r type
+            (k == "LogicRule") ifTrue {
+                r used = true
+                r goal
+            } ifFalse {
+                (k == "Block") ifFalse {
+                    hint = (k == "Boolean") ifTrue { ". Put the unknown first (x == 1, not 1 == x), and join rules with either and allOf, not || and &&" } ifFalse { "" }
+                    raise("LogicProblem " + who + ": expected a rule, got " + k + hint)
+                }
+                r
+            }
+        }
+    }
+
+    _array(list, who) {
+        ((list type) == "Array") ifFalse { raise("LogicProblem " + who + ": expected an Array, got " + list type) }
+    }
+}

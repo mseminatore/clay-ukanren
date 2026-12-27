@@ -112,6 +112,8 @@ DocTest = Object clone {
         dir = self root + "/.doctest"
         (File exists(dir)) ifFalse { File mkdir(dir) }
         path = dir + "/block.clay"
+        // a brick can't import a sub-brick of its own by name
+        program = program replace("import(\"ukanren/problem\")", "import(\"../problem/src/main.clay\")")
         File write(path, program)
         r = Process run([System executable, path])
         File delete(path)

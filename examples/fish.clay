@@ -1,0 +1,28 @@
+// Three houses in a row, each with a color, an owner and a pet. Who has the fish?
+//   clay examples/fish.clay
+import("../problem/src/main.clay")    // in your own program: import("ukanren/problem")
+
+p = LogicProblem new
+_ = p any
+
+houses = p unknowns(["House 1", "House 2", "House 3"])
+[h1, h2, h3] = houses
+owner = p unknown("Fish owner")
+
+// a house is [color, person, pet]
+p require([
+    h1 == [_, _, _],
+    h2 == [_, _, "Snail"],
+    h3 == [_, _, _],
+
+    p some(houses, ["Red", "Englishman", _]),
+    p some(houses, [_, "Spaniard", "Dog"]),
+    p inOrder(houses, ["Ivory", _, _], ["Green", _, _]),
+    p some(houses, [_, "Japanese", _]),
+    p some(houses, [_, owner, "Fish"])
+])
+
+p solve each { |s|
+    houses each { |h| "${h}: ${s at(h)}" println }
+    "Fish owner: ${s at(owner)}\n" println
+}

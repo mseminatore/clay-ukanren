@@ -20,6 +20,72 @@ Kanren runAll(2) { |x, y| Kanren appendo(x, y, [1, 2]) }         // => [[[], [1,
 clay bricks add github.com/mseminatore/clay-ukanren
 ```
 
+There are two ways to use it: `ukanren/problem`, for puzzles and other problems you can put as
+unknowns and rules, and `Kanren` itself, for writing relations of your own. They work together.
+
+## Problems: unknowns and rules
+
+Three houses stand in a row, each with a color, an owner and a pet. Who has the fish?
+
+```clay
+import("ukanren/problem")
+
+p = LogicProblem new
+_ = p any                                   // matches anything
+
+houses = p unknowns(["House 1", "House 2", "House 3"])
+[h1, h2, h3] = houses
+owner = p unknown("Fish owner")
+
+// a house is [color, person, pet]
+p require([
+    h1 == [_, _, _],
+    h2 == [_, _, "Snail"],
+    h3 == [_, _, _],
+
+    p some(houses, ["Red", "Englishman", _]),
+    p some(houses, [_, "Spaniard", "Dog"]),
+    p inOrder(houses, ["Ivory", _, _], ["Green", _, _]),
+    p some(houses, [_, owner, "Fish"])
+])
+
+p solve each { |s| "${s at(owner)}: ${s at(h1)}, ${s at(h2)}, ${s at(h3)}" println }
+```
+
+```text
+Englishman: [Red, Englishman, Fish], [Ivory, _0, Snail], [Green, Spaniard, Dog]
+Englishman: [Ivory, Spaniard, Dog], [Green, _0, Snail], [Red, Englishman, Fish]
+```
+
+Nothing says who has the snail, so that stays unknown: `_0`.
+
+`==` and `!=` on an unknown make a rule instead of comparing, so put the unknown first: `x == 5`,
+not `5 == x`. Join rules with `either` and `allOf`, not `||` and `&&`. A rule that is made but never
+required is an error, so none is lost by accident.
+
+| Rule | Holds when |
+|------|---|
+| `x == value`, `x != value` | they are the same; they differ. The value can hold other unknowns |
+| `x isOneOf(values)` | `x` is one of an Array of values |
+| `p some(list, value)` | some item of the list is the value |
+| `p allDifferent(list)` | no two items are the same |
+| `p inOrder(list, a, b)`, `p nextTo(list, a, b)` | `a` is just before `b` in the list; just before or after |
+| `p either(rules)`, `p allOf(rules)` | at least one of the rules holds; every one does |
+| any `Kanren` goal | it holds; it can use the problem's unknowns |
+
+| `LogicProblem` | |
+|--------|---|
+| `new` | a problem |
+| `unknown(name)`, `unknowns(names)` | an unknown; an Array of them, one for each name |
+| `any` | matches anything, something else each time it is used |
+| `require(rules)` | adds rules that must hold: an Array, or one |
+| `solve`, `solve(n)` | every different solution, or the first `n`: an Array of solutions |
+| `first` | the first solution, or `nil` |
+
+A solution's `at(x)` is the value of an unknown, given it or its name. `conditions` is a
+[`KanrenWhere`](#constraints) if the values depend on something, and otherwise `nil`. Rules are tried
+in the order given, so those that say most are best put first.
+
 ## Goals
 
 A *goal* says something about terms: that two are the same (`eq`), that several goals all hold
@@ -211,6 +277,7 @@ With one variable each answer is its value; with more, an Array of their values.
 conditions on its unknowns, it is a `KanrenWhere` around that, with `value`, `types`, `unequal` and
 `absent`.
 
+[examples/fish.clay](examples/fish.clay) is the puzzle above, with `ukanren/problem`.
 [examples/zebra.clay](examples/zebra.clay) solves the zebra puzzle, and
 [examples/interp.clay](examples/interp.clay) is an interpreter as a relation: run backwards, it
 writes programs that give a value, even one whose value is itself.
@@ -228,6 +295,7 @@ under one of its variables, and looked at again only when that variable is bound
 
 ```sh
 clay tests/test_ukanren.clay
+clay tests/test_problem.clay
 clay tests/test_docs.clay       # runs the examples above
 ```
 

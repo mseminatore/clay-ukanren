@@ -45,11 +45,13 @@ KanrenWhere = Object clone {
     unequal = nil     // Array of [a, b]: a is not b
     absent = nil      // Array of [a, b]: a is nowhere inside b
 
-    toString() {
+    toString() { value toString + " where " + self conditions }
+
+    conditions() {
         all = (types map { |p| (p at(0)) toString + " is " + p at(1) }) +
               (unequal map { |p| (p at(0)) toString + " != " + (p at(1)) toString }) +
               (absent map { |p| (p at(0)) toString + " not in " + (p at(1)) toString })
-        value toString + " where " + all join(", ")
+        all join(", ")
     }
 }
 
@@ -70,8 +72,11 @@ KanrenTerm = Object clone {
 
     // A Clay value as a term
     of(v) {
-        (v == nil) ifTrue { return KanrenNil }
         k = v type
+        // (an unknown of ukanren/problem makes a rule of ==, so not v == nil)
+        (k == "Nil") ifTrue { return KanrenNil }
+        (k == "LogicUnknown") ifTrue { return v var }
+        (k == "LogicAny") ifTrue { raise("Kanren: _ is for LogicProblem's own rules: use fresh here") }
         (k == "Array") ifTrue { return self list(v, KanrenEmpty) }
         (k == "KanrenMissing") ifTrue {
             raise("Kanren: the block has more parameters than variables: say how many it takes, as in fresh(2) { |a, b| ... }")

@@ -3,7 +3,7 @@
 // A stream is nil (no more answers), a KanrenAnswer (a state and the stream
 // after it) or a KanrenLater (a search put off: force does the next bit of it
 // and gives a stream). Every loop of a search goes through a KanrenLater, so
-// a search runs in take's loop and doesn't use up the stack.
+// a search runs in next's loop and doesn't use up the stack.
 
 KanrenAnswer = Object clone {
     state = nil
@@ -75,14 +75,20 @@ KanrenStream = Object clone {
         self bind(stream, rest)
     }
 
+    // The stream once its next answer is found: a KanrenAnswer, or nil
+    next(stream) {
+        { (stream type) == "KanrenLater" } whileTrue { stream = stream force }
+        stream
+    }
+
     // The first n states, or all of them with n nil
     take(n, stream) {
         out = []
-        { (stream != nil) && ((n == nil) || (out size < n)) } whileTrue {
-            ((stream type) == "KanrenLater") ifTrue { stream = stream force } ifFalse {
-                out append(stream state)
-                stream = stream rest
-            }
+        { (n == nil) || (out size < n) } whileTrue {
+            stream = self next(stream)
+            (stream == nil) ifTrue { return out }
+            out append(stream state)
+            stream = stream rest
         }
         out
     }

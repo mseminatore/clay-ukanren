@@ -1,0 +1,149 @@
+// Tests for ukanren/problem. Run them from the brick's directory:
+//   clay tests/test_problem.clay
+import("../problem/src/main.clay")      // as import("ukanren/problem"), which needs it installed
+import("stdlib/test")
+
+message = { |b| try { b value; "no error" } catch { |e| e message } }
+show = { |p| p solve map { |s| s toString } }
+
+// a problem with unknowns x, y and z, each 1, 2 or 3
+newProblem = {
+    p = LogicProblem new
+    p require(p unknowns(["x", "y", "z"]) map { |u| u isOneOf([1, 2, 3]) })
+    p
+}
+at = { |p, i| (p _unknowns) at(i) }
+
+Test describe("rules") {
+    Test it("== and != make rules about unknowns") {
+        p = LogicProblem new
+        [x, y] = p unknowns(["x", "y"])
+        p require([x == 1, y isOneOf([1, 2]), y != x])
+        Test assertEqual(show(p), ["x = 1, y = 2"])
+    }
+    Test it("unknowns can be inside Arrays, on either side") {
+        p = LogicProblem new
+        [x, y] = p unknowns(["x", "y"])
+        p require([x == [1, y, [y]], y == nil])
+        Test assertEqual((p first) at(x), [1, nil, [nil]])
+    }
+    Test it("_ matches anything, something else each time") {
+        p = LogicProblem new
+        x = p unknown("x")
+        _ = p any
+        p require(x == [_, _, "c"])
+        p require(x isOneOf([["a", "b", "c"], ["a", "a", "c"], ["a", "b", "d"]]))
+        Test assertEqual((p solve) map { |s| s at(x) }, [["a", "b", "c"], ["a", "a", "c"]])
+    }
+    Test it("either and allOf join rules") {
+        p = newProblem()
+        x = at(p, 0)
+        y = at(p, 1)
+        z = at(p, 2)
+        p require([p either([p allOf([x == 1, y == 2]), p allOf([x == 3, y == 1])]), z == 1])
+        Test assertEqual(show(p) sort, ["x = 1, y = 2, z = 1", "x = 3, y = 1, z = 1"])
+    }
+    Test it("allDifferent") {
+        p = newProblem()
+        p require(p allDifferent(p _unknowns))
+        Test assertEqual((p solve) size, 6)
+        Test assertTrue((p solve) all { |s| (s values) unique size == 3 })
+    }
+    Test it("some, inOrder and nextTo look along a list") {
+        p = newProblem()
+        us = p _unknowns
+        p require([p allDifferent(us), p inOrder(us, 1, 2)])
+        Test assertEqual(((p solve) map { |s| s values }) sortBy({ |v| v at(0) }), [[1, 2, 3], [3, 1, 2]])
+        p = newProblem()
+        us = p _unknowns
+        p require([p allDifferent(us), p nextTo(us, 1, 2), us at(0) == 2])
+        Test assertEqual((p solve) map { |s| s values }, [[2, 1, 3]])
+        p = newProblem()
+        p require([p some(p _unknowns, 3), at(p, 0) == 1, at(p, 1) == 1])
+        Test assertEqual((p solve) map { |s| s values }, [[1, 1, 3]])
+    }
+    Test it("Kanren goals are rules too") {
+        p = LogicProblem new
+        [front, back] = p unknowns(["front", "back"])
+        p require([Kanren appendo(front, back, [1, 2]), front != []])
+        Test assertEqual((p solve) map { |s| s at(back) }, [[2], []])
+    }
+}
+
+Test describe("solutions") {
+    Test it("give values by unknown or name") {
+        p = LogicProblem new
+        x = p unknown("the x")
+        p require(x == 5)
+        s = p first
+        Test assertEqual([s at(x), s at("the x")], [5, 5])
+        Test assertEqual(message({ s at("y") }), "LogicSolution: no unknown is called y (the x)")
+    }
+    Test it("are listed once each, up to a limit") {
+        p = LogicProblem new
+        x = p unknown("x")
+        p require(p either([x == 1, x == 1, x == 2, x == "1"]))
+        Test assertEqual((p solve) map { |s| s at(x) }, [1, 2, "1"])
+        Test assertEqual((p solve(2)) size, 2)
+        Test assertEqual(p solve(0), [])
+    }
+    Test it("can be asked for from an endless search") {
+        p = LogicProblem new
+        x = p unknown("x")
+        p require(Kanren membero(1, x))
+        Test assertEqual((p solve(3)) size, 3)
+    }
+    Test it("may be none") {
+        p = LogicProblem new
+        x = p unknown("x")
+        p require([x == 1, x == 2])
+        Test assertEqual(p solve, [])
+        Test assertEqual(p first, nil)
+    }
+    Test it("say what they depend on") {
+        p = LogicProblem new
+        [x, y] = p unknowns(["x", "y"])
+        p require([x != y, y != 1])
+        Test assertEqual(show(p), ["x = _0, y = _1 where _0 != _1, _1 != 1"])
+    }
+    Test it("can be asked for again, with more rules") {
+        p = newProblem()
+        p require([at(p, 0) == 1, at(p, 1) == 1])
+        Test assertEqual((p solve) size, 3)
+        p require(at(p, 2) != 3)
+        Test assertEqual((p solve) size, 2)
+    }
+}
+
+Test describe("mistakes") {
+    Test it("a rule left out") {
+        p = newProblem()
+        at(p, 0) == 1
+        Test assertEqual(message({ p solve }), "LogicProblem: this rule was made but never required: x == 1")
+    }
+    Test it("a comparison the wrong way round, or && between rules") {
+        p = newProblem()
+        hint = "LogicProblem require: expected a rule, got Boolean. Put the unknown first (x == 1, not 1 == x), and join rules with either and allOf, not || and &&"
+        Test assertEqual(message({ p require(1 == at(p, 0)) }), hint)
+        Test assertEqual(message({ p require(at(p, 0) == 1 && at(p, 1) == 2) }), hint)
+        Test assertEqual(message({ p either([5]) }), "LogicProblem either: expected a rule, got Number")
+    }
+    Test it("_ where it would mean nothing") {
+        p = newProblem()
+        _ = p any
+        Test assertTrue(message({ at(p, 0) != [1, _] }) startsWith("LogicProblem: _ can't be used with !="))
+        Test assertRaises({ p allDifferent([1, _]) })
+        Test assertRaises({ Kanren eq(1, _) })
+    }
+    Test it("names used twice, unknowns of another problem, wrong types") {
+        p = newProblem()
+        q = newProblem()
+        Test assertEqual(message({ p unknown("x") }), "LogicProblem: there is already an unknown called x")
+        Test assertEqual(message({ at(p, 0) == at(q, 0) }), "LogicProblem: x is an unknown of another problem")
+        Test assertRaises({ p unknown(3) })
+        Test assertRaises({ at(p, 0) isOneOf(3) })
+        Test assertRaises({ at(p, 0) == (at(p, 1) == 2) })
+    }
+}
+
+Test run
