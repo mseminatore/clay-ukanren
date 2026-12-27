@@ -18,6 +18,7 @@
 
 import("term.clay")
 import("tree.clay")
+import("constraint.clay")
 import("state.clay")
 import("stream.clay")
 
@@ -39,6 +40,29 @@ Kanren = Object clone {
         pairs = [[KanrenTerm of(a), KanrenTerm of(b)]]
         { |s|
             r = s differ(pairs)
+            (r == nil) ifTrue { nil } ifFalse { KanrenStream answer(r, nil) }
+        }
+    }
+
+    // term is a value whose type is name: "Number", "String", "Array", ...
+    typeo(term, name) {
+        ((name type) == "String") ifFalse { raise("Kanren typeo: expected the name of a type, got " + name type) }
+        // too few values to put off: with every one ruled out, nothing is left
+        (name == "Boolean") ifTrue { return self any([self eq(term, true), self eq(term, false)]) }
+        (name == "Nil") ifTrue { return self eq(term, nil) }
+        t = KanrenTerm of(term)
+        { |s|
+            r = s typed(t, name)
+            (r == nil) ifTrue { nil } ifFalse { KanrenStream answer(r, nil) }
+        }
+    }
+
+    // what is not term, nor an item of it, nor an item of an item, ...
+    absento(what, term) {
+        w = KanrenTerm of(what)
+        t = KanrenTerm of(term)
+        { |s|
+            r = s absent(w, t)
             (r == nil) ifTrue { nil } ifFalse { KanrenStream answer(r, nil) }
         }
     }
@@ -102,7 +126,7 @@ Kanren = Object clone {
 
     // The first n answers: run(5) { |q| goal } gives an Array of values of q,
     // run(5, 2) { |x, y| goal } an Array of [x, y]. Unknowns are "_0", "_1", ...
-    // An answer that holds only while some unknowns differ is a KanrenWhere.
+    // An answer with conditions on its unknowns is a KanrenWhere.
     run(n, count, block = nil) {
         (((n type) == "Number") && (n >= 0)) ifFalse { raise("Kanren run: expected how many answers to find, got " + n toString) }
         self _run("run", n, count, block)
@@ -130,6 +154,37 @@ Kanren = Object clone {
 
     // The list that starts with head and goes on with tail, as a term
     cons(head, tail) { KanrenTerm pair(KanrenTerm of(head), KanrenTerm of(tail)) }
+
+    // ---- one direction only ----
+    // These look at what is known when the search gets to them, so where they
+    // stand among the other goals matters.
+
+    // The first clause whose first goal holds, and no other: that goal's
+    // answers, in which the rest of the clause holds
+    conda(clauses) { self _choose(clauses, "conda", false) }
+
+    // The same, with only the first answer of the clause's first goal
+    condu(clauses) { self _choose(clauses, "condu", true) }
+
+    // The first answer of goal only
+    onceo(goal) {
+        self _checkGoal(goal, "onceo")
+        { |s| KanrenStream first(goal(s)) }
+    }
+
+    // The goal the block gives for what is known of a term, as a plain Clay
+    // value to compute with: project(x) { |v| goal }. For several, an Array:
+    // project([x, y]) { |v, w| goal }.
+    project(terms, block) {
+        ((block type) == "Block") ifFalse { raise("Kanren project: expected a block that gives a goal, got " + block type) }
+        ts = (((terms type) == "Array") ifTrue { terms } ifFalse { [terms] }) map { |t| KanrenTerm of(t) }
+        (ts size between(1, 8)) ifFalse { raise("Kanren project: takes 1 to 8 terms, not ${ts size}") }
+        { |s|
+            goal = Kanren _callWith(block, ts map { |t| KanrenTerm value(t, s) })
+            Kanren _checkGoal(goal, "project")
+            goal(s)
+        }
+    }
 
     // ---- relations on lists ----
 
@@ -201,8 +256,34 @@ Kanren = Object clone {
         (n == 1) ifTrue { return block(self _var(first), m, m, m, m, m, m, m) }
         (n == 2) ifTrue { return block(self _var(first), self _var(first + 1), m, m, m, m, m, m) }
         (n == 3) ifTrue { return block(self _var(first), self _var(first + 1), self _var(first + 2), m, m, m, m, m) }
-        v = (0..7) map { |i| (i < n) ifTrue { Kanren _var(first + i) } ifFalse { KanrenMissing } }
+        self _callWith(block, (0..(n - 1)) map { |i| Kanren _var(first + i) })
+    }
+
+    // The same for an Array of 1 to 8 arguments
+    _callWith(block, args) {
+        v = (0..7) map { |i| (i < args size) ifTrue { args at(i) } ifFalse { KanrenMissing } }
         block(v at(0), v at(1), v at(2), v at(3), v at(4), v at(5), v at(6), v at(7))
+    }
+
+    _choose(clauses, who, once) {
+        ((clauses type) == "Array") ifFalse { raise("Kanren " + who + ": expected an Array of clauses, got " + clauses type) }
+        tests = []
+        rests = []
+        clauses each { |c|
+            gs = Kanren _goals(c, who)
+            (gs size == 0) ifTrue { raise("Kanren " + who + ": a clause needs at least one goal") }
+            first = gs at(0)
+            tests append(once ifTrue { Kanren onceo(first) } ifFalse { first })
+            rests append(Kanren all(gs slice(1)))
+        }
+        { |s| Kanren _chosen(tests, rests, 0, s) }
+    }
+
+    // The answers of the clauses from number i on
+    _chosen(tests, rests, i, s) {
+        (i == tests size) ifTrue { return nil }
+        test = tests at(i)
+        KanrenStream ifAny(test(s), rests at(i), { Kanren _chosen(tests, rests, i + 1, s) })
     }
 
     _checkGoal(goal, who) {

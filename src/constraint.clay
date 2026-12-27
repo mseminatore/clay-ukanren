@@ -1,0 +1,20 @@
+// Constraints: things that must stay true but can't be settled yet, since
+// they are about variables with no value. A KanrenState files each under the
+// one variable that can change it. When that variable gets a value, or
+// another is bound to it, applyTo looks at it again: it gives the state with
+// whatever is still open filed again, or nil if it can't be true any more.
+
+// The [variable, term] pairs must not all be the same
+KanrenDiffer = Object clone {
+    pairs = nil
+    applyTo(state) { state differ(pairs) }
+}
+
+// what is nowhere inside term. With rest, term is the rest of a list, whose
+// items are looked at; it is not an item itself.
+KanrenAbsent = Object clone {
+    what = nil
+    term = nil
+    rest = false
+    applyTo(state) { state absentInside(what, term, rest) }
+}

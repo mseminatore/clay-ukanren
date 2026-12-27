@@ -149,6 +149,106 @@ Test describe("neq") {
     }
 }
 
+Test describe("typeo") {
+    show = { |answers| answers map { |a| a toString } }
+
+    Test it("checks values, before and after they are known") {
+        values = [1, 1.5, "a", [1], [], nil, true, false]
+        names = ["Number", "Number", "String", "Array", "Array", "Nil", "Boolean", "Boolean"]
+        ["Number", "String", "Array", "Nil", "Boolean"] each { |name|
+            want = values filter { |v| (names at(values indexOf(v))) == name }
+            Test assertEqual(K runAll { |q| K all([K typeo(q, name), K oneOf(q, values)]) } size, want size)
+            Test assertEqual(K runAll { |q| K all([K oneOf(q, values), K typeo(q, name)]) }, want)
+        }
+    }
+    Test it("follows variables that become the same") {
+        Test assertEqual(K runAll(2) { |x, y| K all([K typeo(x, "Number"), K eq(x, y), K eq(y, "a")]) }, [])
+        Test assertEqual(K runAll(2) { |x, y| K all([K typeo(x, "Number"), K eq(y, x), K eq(y, 1)]) }, [[1, 1]])
+        Test assertEqual(K runAll(2) { |x, y| K all([K typeo(x, "Number"), K typeo(y, "String"), K eq(x, y)]) }, [])
+        Test assertEqual(K runAll { |x| K all([K typeo(x, "Number"), K typeo(x, "String")]) }, [])
+    }
+    Test it("shows the type of an unknown, and settles neq") {
+        Test assertEqual(show(K runAll { |q| K typeo(q, "Number") }), ["_0 where _0 is Number"])
+        Test assertEqual(show(K runAll { |q| K all([K neq(q, "a"), K neq(q, 1), K typeo(q, "Number")]) }), ["_0 where _0 is Number, _0 != 1"])
+        Test assertEqual(K runAll(2) { |x, y| K all([K neq(x, y), K typeo(x, "Number"), K typeo(y, "String"), K eq(x, 1), K eq(y, "a")]) }, [[1, "a"]])
+    }
+    Test it("lists the values of a type with few") {
+        Test assertEqual(K runAll { |q| K typeo(q, "Boolean") }, [true, false])
+        Test assertEqual(K runAll { |q| K all([K neq(q, true), K neq(q, false), K typeo(q, "Boolean")]) }, [])
+        Test assertEqual(K runAll { |q| K typeo(q, "Nil") }, [nil])
+    }
+}
+
+Test describe("absento") {
+    show = { |answers| answers map { |a| a toString } }
+
+    Test it("looks at the term, its items and their items") {
+        Test assertEqual(K runAll { |q| K absento(1, 1) }, [])
+        Test assertEqual(K runAll { |q| K absento(1, [2, [3, [1]]]) }, [])
+        Test assertEqual(K runAll { |q| K absento(1, [2, [3, [4]]]) }, ["_0"])
+        Test assertEqual(K runAll { |q| K absento([2], [1, [2]]) }, [])
+    }
+    Test it("the rest of a list is not an item") {
+        Test assertEqual(K runAll { |q| K absento([2, 3], [1, 2, 3]) }, ["_0"])
+        Test assertEqual(K runAll { |q| K absento([], [1]) }, ["_0"])
+        Test assertEqual(K runAll { |q| K fresh { |r| K all([K absento([2], K cons(1, r)), K eq(r, [2]), K eq(q, r)]) } }, [[2]])
+        Test assertEqual(K runAll { |q| K absento(2, K cons(1, 2)) }, [])
+    }
+    Test it("holds as the unknowns are filled in") {
+        Test assertEqual(K runAll { |q| K all([K absento(1, q), K oneOf(q, [1, 2, [1], [2, [1]], [2]])]) }, [2, [2]])
+        Test assertEqual(K runAll { |q| K fresh(2) { |a, b| K all([K absento(1, q), K eq(q, [a, [b]]), K eq(a, 2), K oneOf(b, [1, 3])]) } }, [[2, [3]]])
+        Test assertEqual(K runAll { |q| K fresh { |r| K all([K absento(1, K cons(0, r)), K eq(q, r), K oneOf(r, [[1], [2], [[1]]])]) } }, [[2]])
+        Test assertEqual(K runAll(2) { |x, y| K all([K absento(x, [y]), K eq(x, y)]) }, [])
+        Test assertEqual(K runAll(2) { |x, y| K all([K absento(x, y), K eq(y, [[2]]), K oneOf(x, [1, 2, [2]])]) }, [[1, [[2]]]])
+        Test assertEqual(K runAll { |x| K absento(x, [x]) }, [])
+    }
+    Test it("shows what an unknown can't hold") {
+        Test assertEqual(show(K runAll { |q| K absento(1, q) }), ["_0 where _0 != 1, 1 not in _0"])
+        Test assertEqual(show(K runAll { |q| K all([K absento(1, q), K absento(1, q)]) }), ["_0 where _0 != 1, 1 not in _0"])
+        Test assertEqual(show(K runAll { |q| K all([K absento("a", q), K typeo(q, "Number")]) }), ["_0 where _0 is Number"])
+        w = (K runAll { |q| K all([K absento(1, q), K typeo(q, "Array")]) }) at(0)
+        Test assertEqual([w value, w types, w unequal, w absent], ["_0", [["_0", "Array"]], [], [[1, "_0"]]])
+    }
+}
+
+Test describe("conda, condu, onceo") {
+    Test it("keep to the first clause whose first goal holds") {
+        clauses = { |q| [[K oneOf(q, [1, 2]), K neq(q, 1)], [K eq(q, 3)]] }
+        Test assertEqual(K runAll { |q| K conda(clauses(q)) }, [2])
+        Test assertEqual(K runAll { |q| K condu(clauses(q)) }, [])
+        Test assertEqual(K runAll { |q| K conda([[K fail], [K eq(1, 2), K succeed], [K oneOf(q, [3, 4])], [K eq(q, 5)]]) }, [3, 4])
+        Test assertEqual(K runAll { |q| K condu([[K fail], [K oneOf(q, [3, 4])], [K eq(q, 5)]]) }, [3])
+        Test assertEqual(K runAll { |q| K conda([[K fail]]) }, [])
+        Test assertEqual(K runAll { |q| K conda([]) }, [])
+    }
+    Test it("wait for a first goal that takes a while") {
+        slow = { |g| K delay({ K delay({ g }) }) }
+        Test assertEqual(K runAll { |q| K conda([[slow(K fail)], [slow(K oneOf(q, [1, 2]))], [K eq(q, 3)]]) }, [1, 2])
+        Test assertEqual(K runAll { |q| K condu([[slow(K oneOf(q, [1, 2])), K succeed], [K eq(q, 3)]]) }, [1])
+    }
+    Test it("choose again for each state") {
+        got = K runAll(2) { |x, y| K all([K oneOf(x, [1, 2]), K conda([[K eq(x, 1), K eq(y, "one")], [K eq(y, "other")]])]) }
+        Test assertEqual(got, [[1, "one"], [2, "other"]])
+    }
+    Test it("onceo stops an endless goal at its first answer") {
+        Test assertEqual(K runAll { |q| K onceo(Rel always(q, 1)) }, [1])
+        Test assertEqual(K runAll { |q| K onceo(K fail) }, [])
+    }
+}
+
+Test describe("project") {
+    Test it("gives the values as plain Clay values") {
+        Test assertEqual(K runAll { |q| K fresh { |x| K all([K oneOf(x, [1, 2, 3]), K project(x) { |v| K eq(q, v * v) }]) } }, [1, 4, 9])
+        Test assertEqual(K runAll(2) { |x, y| K all([K eq(x, [1, nil, []]), K project(x) { |v| K eq(y, [v size, v]) }]) }, [[[1, nil, []], [3, [1, nil, []]]]])
+        Test assertEqual(K runAll(3) { |x, y, z| K all([K eq(x, 2), K eq(y, 5), K project([x, y]) { |a, b| K eq(z, a + b) }]) }, [[2, 5, 7]])
+    }
+    Test it("leaves unknowns as variables, and says so if they are used as values") {
+        Test assertEqual(K runAll(2) { |x, y| K all([K eq(x, [1, y]), K project(x) { |v| K eq(v at(1), 2) }]) }, [[[1, 2], 2]])
+        Test assertEqual(message({ K runAll { |q| K project(q) { |v| K eq(1, v * 2) } } }),
+            "Kanren: '*' sent to a variable with no value yet: put the goals that give it one first")
+    }
+}
+
 Test describe("fresh and run") {
     Test it("take one to eight variables") {
         got = K runAll(8) { |a, b, c, d, e, f, g, h| K eq([a, b, c, d, e, f, g, h], [1, 2, 3, 4, 5, 6, 7, 8]) }
@@ -212,6 +312,12 @@ Test describe("errors") {
         Test assertEqual(message({ K fresh(2) }), "Kanren fresh: expected a block that gives a goal, got Nil")
         Test assertRaises({ K run("x") { |q| K succeed } })
         Test assertRaises({ K delay(K) })
+        Test assertEqual(message({ K typeo(1, nil) }), "Kanren typeo: expected the name of a type, got Nil")
+        Test assertEqual(message({ K onceo(1) }), "Kanren onceo: expected a goal, got Number")
+        Test assertEqual(message({ K conda([[]]) }), "Kanren conda: a clause needs at least one goal")
+        Test assertEqual(message({ K condu(1) }), "Kanren condu: expected an Array of clauses, got Number")
+        Test assertEqual(message({ K runAll { |q| K project(q) { |v| 1 } } }), "Kanren project: expected a goal, got Number")
+        Test assertRaises({ K project([]) { |v| K succeed } })
     }
     Test it("catch a block with more parameters than variables") {
         Test assertTrue((message({ K runAll { |x, y| K eq(x, y) } }) indexOf("more parameters than variables")) != nil)

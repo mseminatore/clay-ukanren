@@ -1,24 +1,25 @@
-// KanrenState: what is known at one point of a search: the variables' values,
-// and which terms must stay different. It is never changed: each step gives a
-// new state that shares almost everything with the old, so the branches of a
-// search don't disturb each other.
+// KanrenState: what is known at one point of a search: the variables' values
+// and types, and the constraints on them (constraint.clay). It is never
+// changed: each step gives a new state that shares almost everything with the
+// old, so the branches of a search don't disturb each other.
 //
-// Variables are numbered from 0. Something that must not come true is kept as
-// an Array of [variable, term] pairs that must not all be the same: [x, y] is
-// not [1, 2] is [[x, 1], [y, 2]]. While its first pair can still differ it
-// holds, so it is filed under that pair's variable only, and looked at again
-// only when that variable gets a value or another is bound to it.
+// Variables are numbered from 0. Two terms that must differ are kept as an
+// Array of [variable, term] pairs that must not all be the same: [x, y] is not
+// [1, 2] is [[x, 1], [y, 2]]. While its first pair can still differ it holds,
+// so it is filed under that pair's variable only.
 
 KanrenState = Object clone {
     _values = KanrenTree     // variable -> its term
-    _differ = nil            // variable -> [pairs, the next such Array or nil]; nil: none at all
+    _types = nil             // variable -> the name of its type; nil: none at all
+    _waiting = nil           // variable -> [constraint, the next such Array or nil]; nil: none at all
     _trail = nil             // inside unify, the bindings made: [variable, term, the one before]
     next = 0                 // the number of the next new variable
 
     _copy() {
         s = KanrenState clone
         s _values = _values
-        s _differ = _differ
+        s _types = _types
+        s _waiting = _waiting
         s _trail = _trail
         s next = next
         s
@@ -49,7 +50,7 @@ KanrenState = Object clone {
         trail = s _trail
         (trail == nil) ifTrue { return s }
         s _trail = nil       // s was made here, so nothing else sees this
-        (_differ == nil) ifTrue { return s }
+        (_waiting == nil) ifTrue { return s }
         { trail != nil } whileTrue {
             s = s _recheck((trail at(0)) id)
             (s == nil) ifTrue { return nil }
@@ -69,10 +70,62 @@ KanrenState = Object clone {
         open = self stillOpen(pairs)
         (open == nil) ifTrue { return self }
         (open size == 0) ifTrue { return nil }
-        id = ((open at(0)) at(0)) id
-        tree = _differ ?? KanrenTree
+        c = KanrenDiffer clone
+        c pairs = open
+        self _file(((open at(0)) at(0)) id, c)
+    }
+
+    // The state in which term, which isn't true, false or nil, is of a type
+    typed(term, name) {
+        t = self walk(term)
+        ((t type) != "KanrenVar") ifTrue {
+            return ((KanrenTerm typeOf(t)) == name) ifTrue { self } ifFalse { nil }
+        }
+        old = self typeOf(t id)
+        (old != nil) ifTrue { return (old == name) ifTrue { self } ifFalse { nil } }
         s = self _copy
-        s _differ = tree with(id, [open, tree get(id)])
+        s _types = (_types ?? KanrenTree) with(t id, name)
+        s
+    }
+
+    // The type the unbound variable numbered id must have, or nil
+    typeOf(id) { (_types == nil) ifTrue { nil } ifFalse { _types get(id) } }
+
+    // The state in which what is not term, nor anywhere inside it
+    absent(what, term) {
+        s = self differ([[what, term]])
+        (s == nil) ifTrue { nil } ifFalse { s absentInside(what, term, false) }
+    }
+
+    // The same for the items of term, and their items. A rest of a list that
+    // turns out to be some other value (cons(1, 2)) counts as an item.
+    absentInside(what, term, rest) {
+        s = self
+        t = s walk(term)
+        { (t type) == "KanrenPair" } whileTrue {
+            s = s absent(what, t head)
+            (s == nil) ifTrue { return nil }
+            t = s walk(t tail)
+            rest = true
+        }
+        k = t type
+        (k == "KanrenVar") ifTrue {
+            known = s typeOf(t id)
+            ((known != nil) && (known != "Array") && (rest not)) ifTrue { return s }
+            c = KanrenAbsent clone
+            c what = what
+            c term = t
+            c rest = rest
+            return s _file(t id, c)
+        }
+        (rest && (k != "KanrenEmpty")) ifTrue { return s differ([[what, t]]) }
+        s
+    }
+
+    _file(id, constraint) {
+        tree = _waiting ?? KanrenTree
+        s = self _copy
+        s _waiting = tree with(id, [constraint, tree get(id)])
         s
     }
 
@@ -98,9 +151,9 @@ KanrenState = Object clone {
     }
 
     // What is filed under the variable numbered id, oldest first
-    differing(id) {
+    waiting(id) {
         out = []
-        entry = (_differ == nil) ifTrue { nil } ifFalse { _differ get(id) }
+        entry = (_waiting == nil) ifTrue { nil } ifFalse { _waiting get(id) }
         { entry != nil } whileTrue {
             out append(entry at(0))
             entry = entry at(1)
@@ -108,23 +161,32 @@ KanrenState = Object clone {
         out reverse
     }
 
-    // Files again what was filed under id, or nil if one of them came true
+    // Looks again at what was filed under id
     _recheck(id) {
-        entries = self differing(id)
+        entries = self waiting(id)
         (entries size == 0) ifTrue { return self }
         s = self _copy
-        s _differ = _differ with(id, nil)
+        s _waiting = _waiting with(id, nil)
         i = 0
         { i < entries size } whileTrue {
-            s = s differ(entries at(i))
+            s = (entries at(i)) applyTo(s)
             (s == nil) ifTrue { return nil }
             i = i + 1
         }
         s
     }
 
+    // The state in which the unbound v is value, or nil if its type is another
     _extend(v, value) {
         s = self _copy
+        (_types != nil) ifTrue {
+            need = _types get(v id)
+            (need != nil) ifTrue {
+                s = s typed(value, need)
+                (s == nil) ifTrue { return nil }
+                s = s _copy
+            }
+        }
         s _values = _values with(v id, value)
         s _trail = [v, value, _trail]
         s

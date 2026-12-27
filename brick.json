@@ -1,6 +1,6 @@
 {
   "name": "ukanren",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "clay": ">=0.3.24",
   "description": "Relational (logic) programming: microKanren with miniKanren conveniences, for searching for the values that make a set of relations true",
   "main": "src/main.clay",

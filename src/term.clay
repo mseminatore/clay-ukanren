@@ -9,6 +9,10 @@
 KanrenVar = Object clone {
     id = 0
     toString() { "_v${id}" }
+    // A project block that uses a variable as if it had a value
+    doesNotUnderstand(name, args) {
+        raise("Kanren: '" + name + "' sent to a variable with no value yet: put the goals that give it one first")
+    }
 }
 
 KanrenEmpty = Object clone { toString() { "[]" } }
@@ -34,14 +38,18 @@ KanrenPair = Object clone {
     }
 }
 
-// An answer that holds only while some terms differ, as in
-// "_0 where _0 != 1". unequal is an Array of [a, b]: a must not be b.
+// An answer with conditions on its unknowns, as in "_0 where _0 != 1".
 KanrenWhere = Object clone {
     value = nil
-    unequal = nil
+    types = nil       // Array of [a, name]: a is of the type called name
+    unequal = nil     // Array of [a, b]: a is not b
+    absent = nil      // Array of [a, b]: a is nowhere inside b
 
     toString() {
-        value toString + " where " + (unequal map { |p| (p at(0)) toString + " != " + (p at(1)) toString }) join(", ")
+        all = (types map { |p| (p at(0)) toString + " is " + p at(1) }) +
+              (unequal map { |p| (p at(0)) toString + " != " + (p at(1)) toString }) +
+              (absent map { |p| (p at(0)) toString + " not in " + (p at(1)) toString })
+        value toString + " where " + all join(", ")
     }
 }
 
@@ -82,6 +90,30 @@ KanrenTerm = Object clone {
         t
     }
 
+    // The name of the type of the Clay value a term (not a variable) is
+    typeOf(t) {
+        k = t type
+        ((k == "KanrenPair") || (k == "KanrenEmpty")) ifTrue { return "Array" }
+        (k == "KanrenNil") ifTrue { return "Nil" }
+        k
+    }
+
+    // A term as a Clay value as far as it is known: unbound variables stay
+    // variables, for use in more goals
+    value(term, state) {
+        t = state walk(term)
+        k = t type
+        (k == "KanrenNil") ifTrue { return nil }
+        (k == "KanrenEmpty") ifTrue { return [] }
+        (k != "KanrenPair") ifTrue { return t }
+        items = []
+        { (t type) == "KanrenPair" } whileTrue {
+            items append(self value(t head, state))
+            t = state walk(t tail)
+        }
+        ((t type) == "KanrenEmpty") ifTrue { items } ifFalse { self list(items, t) }
+    }
+
     // A term as a Clay value, its variables replaced by what state knows.
     // Unbound ones become "_0", "_1", ... in the order they are met: names is
     // a Dict of the names given so far.
@@ -112,40 +144,55 @@ KanrenTerm = Object clone {
         out
     }
 
-    // answer (reified with names, its variables being ids), with what must
-    // still differ for it to hold, if anything. Something about a variable
-    // that isn't in the answer says nothing about it: that one can always be
-    // given some other value.
+    // answer (reified with names, whose keys are variables' ids), with the
+    // conditions on its unknowns, if any. One that is also about a variable
+    // not in the answer is left out, since some value of that one meets it.
     where(answer, state, names) {
+        w = KanrenWhere clone
+        w value = answer
+        w types = []
+        w absent = []
         open = []
         (names keys) each { |key|
-            (state differing(key toInt)) each { |pairs|
-                left = state stillOpen(pairs)
-                ((left != nil) && (left all { |p| KanrenTerm _named(p at(0), state, names) && KanrenTerm _named(p at(1), state, names) })) ifTrue {
-                    open append(left map { |p| KanrenTerm _shown(p, state, names) })
+            kind = state typeOf(key toInt)
+            (kind != nil) ifTrue { (w types) append([names get(key), kind]) }
+            (state waiting(key toInt)) each { |c|
+                ((c type) == "KanrenDiffer") ifTrue {
+                    left = state stillOpen(c pairs)
+                    ((left != nil) && (left all { |p| KanrenTerm _named(p at(0), state, names) && KanrenTerm _named(p at(1), state, names) })) ifTrue {
+                        open append(left map { |p| KanrenTerm _shown(p, state, names) })
+                    }
+                } ifFalse {
+                    // only a list has an inside
+                    (((kind == nil) || (kind == "Array")) && KanrenTerm _named(c what, state, names)) ifTrue {
+                        pair = [KanrenTerm reify(c what, state, names), names get(key)]
+                        ((w absent) contains(pair)) ifFalse { (w absent) append(pair) }
+                    }
                 }
             }
         }
-        (open size == 0) ifTrue { return answer }
-        // one whose pairs include all of another's adds nothing to it
+        w unequal = self _simplest(open)
+        ((w types) size + (w unequal) size + (w absent) size == 0) ifTrue { answer } ifFalse { w }
+    }
+
+    // [a, b] for each Array of pairs, but for one whose pairs include all of
+    // another's: it adds nothing to that
+    _simplest(open) {
         kept = []
         open size times { |i|
+            b = open at(i)
             extra = false
             open size times { |j|
                 (i != j) ifTrue {
                     a = open at(j)
-                    b = open at(i)
                     ((a all { |p| b contains(p) }) && ((a size < b size) || (j < i))) ifTrue { extra = true }
                 }
             }
-            extra ifFalse { kept append(open at(i)) }
+            extra ifFalse { kept append(b) }
         }
-        w = KanrenWhere clone
-        w value = answer
-        w unequal = kept map { |ps|
+        kept map { |ps|
             (ps size == 1) ifTrue { ps at(0) } ifFalse { [ps map { |p| p at(0) }, ps map { |p| p at(1) }] }
         }
-        w
     }
 
     // Whether every unbound variable in term has a name

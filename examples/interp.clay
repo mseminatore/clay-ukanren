@@ -1,0 +1,89 @@
+// An interpreter as a relation: evalo(program, value) holds when the program
+// gives the value. Run forwards it evaluates; run backwards it writes
+// programs, even one whose value is itself (a quine).
+//   clay examples/interp.clay
+//
+// The language, as Clay Arrays, with Strings for names:
+//   "x"                     a variable
+//   ["quote", v]            v itself
+//   ["list", e, ...]        an Array of the values of e, ...
+//   ["lambda", ["x"], e]    a function of x
+//   [f, e]                  f called with e
+import("ukanren")
+
+K = Kanren
+
+Interp = Object clone {
+    evalo(program, value) { self _eval(program, [], value) }
+
+    // env: an Array of [name, value], the innermost first
+    _eval(e, env, value) {
+        K conde([
+            [K eq(e, ["quote", value]), K absento("closure", value), self _unbound("quote", env)],
+            [K typeo(e, "String"), self _lookup(e, env, value)],
+            [K fresh(2) { |x, body|
+                K all([
+                    K eq(e, ["lambda", [x], body]), K typeo(x, "String"), Interp _unbound("lambda", env),
+                    K eq(value, ["closure", x, body, env])
+                ])
+            }],
+            [K fresh { |es|
+                K all([
+                    K eq(e, K cons("list", es)), Interp _unbound("list", env), K absento("closure", es),
+                    Interp _evalAll(es, env, value)
+                ])
+            }],
+            [K fresh(6) { |f, arg, x, body, env2, v|
+                K all([
+                    K eq(e, [f, arg]),
+                    Interp _eval(f, env, ["closure", x, body, env2]),
+                    Interp _eval(arg, env, v),
+                    Interp _eval(body, K cons([x, v], env2), value)
+                ])
+            }]
+        ])
+    }
+
+    _evalAll(es, env, values) {
+        K conde([
+            [K eq(es, []), K eq(values, [])],
+            [K fresh(4) { |e, more, v, vs|
+                K all([
+                    K eq(es, K cons(e, more)), K eq(values, K cons(v, vs)),
+                    Interp _eval(e, env, v), Interp _evalAll(more, env, vs)
+                ])
+            }]
+        ])
+    }
+
+    _lookup(name, env, value) {
+        K fresh(3) { |n, v, rest|
+            K all([
+                K eq(env, K cons([n, v], rest)),
+                K conde([
+                    [K eq(n, name), K eq(v, value)],
+                    [K neq(n, name), Interp _lookup(name, rest, value)]
+                ])
+            ])
+        }
+    }
+
+    _unbound(name, env) {
+        K conde([
+            [K eq(env, [])],
+            [K fresh(3) { |n, v, rest|
+                K all([K eq(env, K cons([n, v], rest)), K neq(n, name), Interp _unbound(name, rest)])
+            }]
+        ])
+    }
+}
+
+"The value of a program:" println
+program = [["lambda", ["x"], ["list", "x", "x"]], ["quote", "hi"]]
+(K run(1) { |v| Interp evalo(program, v) }) at(0) println
+
+"\nPrograms whose value is [hi, hi]:" println
+(K run(4) { |p| Interp evalo(p, ["hi", "hi"]) }) each { |p| p println }
+
+"\nA program whose value is itself:" println
+(K run(1) { |p| Interp evalo(p, p) }) each { |p| p println }

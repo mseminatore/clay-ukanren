@@ -56,6 +56,25 @@ KanrenStream = Object clone {
         self merge(goal(stream state), self later({ KanrenStream bind(rest, goal) }))
     }
 
+    // The first answer only
+    first(stream) {
+        (stream == nil) ifTrue { return nil }
+        ((stream type) == "KanrenLater") ifTrue {
+            return self later({ KanrenStream first(stream force) })
+        }
+        self answer(stream state, nil)
+    }
+
+    // rest in the answers of stream, if it has any; otherwise what the block
+    // gives. (Whether it has any may take a while to find out.)
+    ifAny(stream, rest, otherwise) {
+        (stream == nil) ifTrue { return otherwise value }
+        ((stream type) == "KanrenLater") ifTrue {
+            return self later({ KanrenStream ifAny(stream force, rest, otherwise) })
+        }
+        self bind(stream, rest)
+    }
+
     // The first n states, or all of them with n nil
     take(n, stream) {
         out = []

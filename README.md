@@ -72,7 +72,7 @@ K run(2) { |q| K membero("x", q) }                               // => [[x | _0]
 An answer such as `[x | _0]` is a list whose rest is unknown: a `KanrenPair`, with `head` and
 `tail`, not an Array. A variable can't be given a value that contains itself: `K eq(x, [x])` fails.
 
-## Not equal
+## Constraints
 
 `neq(a, b)` says that two terms differ. It holds for the rest of the search, so it can come before
 the values are known. Here, no two neighbours on a map get the same color:
@@ -91,8 +91,8 @@ map = K run(1, 4) { |wa, nt, sa, q|
 map                                                              // => [[red, green, blue, red]]
 ```
 
-Lists differ if any item does. When an answer still depends on it, the answer is a `KanrenWhere`,
-with the `value` and, in `unequal`, an Array of the pairs that must differ:
+Lists differ if any item does. When an answer still depends on it, the answer is a `KanrenWhere`:
+its `value`, and in `unequal` an Array of the pairs that must differ.
 
 ```clay
 import("ukanren")
@@ -101,6 +101,50 @@ K = Kanren
 K runAll { |q| K neq(q, 1) }                                     // => [_0 where _0 != 1]
 K runAll(2) { |x, y| K neq([x, y], [1, 2]) }                     // => [[_0, _1] where [_0, _1] != [1, 2]]
 ((K runAll { |q| K neq(q, 1) }) at(0)) unequal                   // => [[_0, 1]]
+```
+
+`typeo(x, name)` says what type a value is, by the name Clay's `type` gives, and `absento(a, term)`
+that `a` is not `term`, nor an item of it, nor an item of an item. They show in an answer's
+`types` and `absent`:
+
+```clay
+import("ukanren")
+K = Kanren
+
+K runAll { |q| K all([K typeo(q, "String"), K oneOf(q, [1, "a", ["b"]])]) }       // => [a]
+K runAll { |q| K all([K absento(1, q), K oneOf(q, [1, [2, [1]], [2, [3]]])]) }    // => [[2, [3]]]
+K runAll { |q| K typeo(q, "Number") }                            // => [_0 where _0 is Number]
+K runAll { |q| K absento(1, q) }                                 // => [_0 where _0 != 1, 1 not in _0]
+```
+
+Booleans and `nil` are few enough to list: `typeo(q, "Boolean")` gives an answer for `true` and one
+for `false`.
+
+## Computing, and choosing
+
+A few goals go in one direction only. They look at what is known when the search gets to them, so
+put them after the goals that give their variables values.
+
+`project` hands your block the values, to use in ordinary Clay code:
+
+```clay
+import("ukanren")
+K = Kanren
+
+K runAll(2) { |x, y| K all([K oneOf(x, [1, 2, 3]), K project(x) { |v| K eq(y, v * v) }]) }   // => [[1, 1], [2, 4], [3, 9]]
+```
+
+`conda` is an if-else: it keeps to the first clause whose first goal holds. `condu` does too, but
+takes only one answer from that goal, as `onceo` does from any goal:
+
+```clay
+import("ukanren")
+K = Kanren
+
+size = { |n, s| K conda([[K oneOf(n, [0, 1, 2]), K eq(s, "small")], [K eq(s, "big")]]) }
+K runAll { |q| size(1, q) }                                      // => [small]
+K runAll { |q| size(9, q) }                                      // => [big]
+K runAll { |q| K onceo(K oneOf(q, [1, 2, 3])) }                  // => [1]
 ```
 
 ## Relations of your own
@@ -146,31 +190,39 @@ never stops making goals, and raises a stack overflow.
 |--------|---|
 | `eq(a, b)` | `a` and `b` are the same |
 | `neq(a, b)` | `a` and `b` differ, whatever values come later |
+| `typeo(term, name)` | `term` is of the type called `name` (`"Number"`, `"String"`, `"Array"`, ...) |
+| `absento(a, term)` | `a` is not `term`, nor anywhere inside it |
 | `all(goals)`, `any(goals)` | every goal holds; at least one does (an answer for each) |
 | `conde(clauses)` | any of the clauses, each an Array of goals that must all hold |
 | `fresh { \|x\| goal }`, `fresh(n) { \|x, y, ...\| goal }` | the goal, with new variables (1 to 8) |
 | `delay { goal }` | the goal, made when the search gets there |
 | `succeed`, `fail` | always holds; never does |
 | `oneOf(term, values)` | `term` is one of an Array of values |
+| `conda(clauses)`, `condu(clauses)` | only the first clause whose first goal holds; `condu` takes one answer of that goal |
+| `onceo(goal)` | the first answer of the goal only |
+| `project(x) { \|v\| goal }`, `project([x, y, ...]) { \|v, w, ...\| goal }` | the goal, given what is known of the terms as Clay values |
 | `membero(x, list)` | `x` is in `list`; an answer for each time it is |
 | `appendo(front, back, whole)` | `front` followed by `back` is `whole` |
 | `cons(head, tail)` | a term: the list with that head and tail |
 | `run(n) { \|q\| goal }`, `run(n, vars) { \|x, y, ...\| goal }` | the first `n` answers |
 | `runAll { \|q\| goal }`, `runAll(vars) { \|x, y, ...\| goal }` | every answer |
 
-With one variable each answer is its value; with more, an Array of their values. If some unknowns
-must still differ, it is a `KanrenWhere` around that.
+With one variable each answer is its value; with more, an Array of their values. If there are
+conditions on its unknowns, it is a `KanrenWhere` around that, with `value`, `types`, `unequal` and
+`absent`.
 
-[examples/zebra.clay](examples/zebra.clay) solves the zebra puzzle.
+[examples/zebra.clay](examples/zebra.clay) solves the zebra puzzle, and
+[examples/interp.clay](examples/interp.clay) is an interpreter as a relation: run backwards, it
+writes programs that give a value, even one whose value is itself.
 
 ## How it works
 
 A goal is a block from a state (what is known: `src/state.clay`) to a stream of states
 (`src/stream.clay`). States share their structure, so branching is cheap and looking a variable up
 takes a few steps however many there are. Putting work off gives control back to a loop,
-so a long search doesn't use up the stack. A `neq` that isn't settled yet is kept in the state under
-one of its variables, and looked at again only when that variable is bound. There is no
-arithmetic.
+so a long search doesn't use up the stack. A constraint that isn't settled yet is kept in the state
+under one of its variables, and looked at again only when that variable is bound
+(`src/constraint.clay`). There is no relational arithmetic: `project` computes, but only forwards.
 
 ## Develop
 
